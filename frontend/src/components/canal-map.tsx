@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Map as MapLibreMap,
   NavigationControl,
   type GeoJSONSource,
 } from "maplibre-gl";
 import type { FeatureCollection, Geometry, Point } from "geojson";
+import { useTranslation } from "@/src/i18n";
 
 type CanalGeo = { geometry: Geometry | null };
 type FarmGeo = {
@@ -24,6 +25,8 @@ const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
 export default function CanalMap({ canal, farms }: { canal: CanalGeo | null; farms: FarmGeo[] }) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap | null>(null);
+  const [ready, setReady] = useState(false); // слои созданы, можно класть данные
+  const { t } = useTranslation();
 
   useEffect(() => {
     if (!container.current || map.current) return;
@@ -86,16 +89,18 @@ export default function CanalMap({ canal, farms }: { canal: CanalGeo | null; far
           "circle-stroke-color": "#f9f8f3",
         },
       });
+      setReady(true);
     });
     return () => {
       instance.remove();
       map.current = null;
+      setReady(false);
     };
   }, []);
 
   useEffect(() => {
     const current = map.current;
-    if (!current || !current.isStyleLoaded()) return;
+    if (!current || !ready) return;
     const canalSource = current.getSource("canal") as GeoJSONSource | undefined;
     const fieldSource = current.getSource("fields") as GeoJSONSource | undefined;
     if (canalSource) {
@@ -118,7 +123,7 @@ export default function CanalMap({ canal, farms }: { canal: CanalGeo | null; far
       });
       fieldSource.setData({ type: "FeatureCollection", features });
     }
-  }, [canal, farms]);
+  }, [canal, farms, ready]);
 
-  return <div className="map-canvas" ref={container} aria-label="Карта канала и хозяйств" />;
+  return <div className="map-canvas" ref={container} role="region" aria-label={t("mapLabel")} />;
 }

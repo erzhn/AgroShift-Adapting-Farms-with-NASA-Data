@@ -3,17 +3,27 @@
 Единицы: деньги — целые сомы, вода — м³, декады — индекс 1–36, месяцы — 1–12.
 """
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 StrategyType = Literal["income", "resilient", "water_light", "user"]
+Month = Annotated[int, Field(ge=1, le=12)]
+PriceFactor = Annotated[float, Field(ge=0.3, le=2.0)]
 
 
 class Percentiles(BaseModel):
     p10: int
     p50: int
     p90: int
+
+
+class Percentiles1(BaseModel):
+    """Перцентили физических величин: один знак после запятой."""
+
+    p10: float
+    p50: float
+    p90: float
 
 
 class ScenarioIn(BaseModel):
@@ -23,22 +33,55 @@ class ScenarioIn(BaseModel):
     supply_shift_days: float = Field(0, ge=-30, le=30, description="Сдвиг подачи, + позже")
     temp_delta_c: float = Field(0, ge=0, le=3)
     precip_factor: float = Field(1.0, ge=0.5, le=1.3)
-    water_months: list[int] = Field(
-        default_factory=list, description="Месяцы 1–12, к которым относится множитель подачи; "
-        "пусто — весь сезон"
+    water_months: list[Month] = Field(
+        default_factory=list, max_length=12,
+        description="Месяцы 1–12, к которым относится множитель подачи; пусто — весь сезон",
     )
     price_factor: float = Field(1.0, ge=0.5, le=1.5, description="Цена всей продукции")
-    price_factors: dict[str, float] = Field(
-        default_factory=dict, description="Цена отдельной культуры (crop_id) или 'milk'"
+    price_factors: dict[str, PriceFactor] = Field(
+        default_factory=dict, max_length=64,
+        description="Цена отдельной культуры (crop_id) или 'milk'"
     )
     feed_price_factor: float = Field(1.0, ge=0.5, le=1.5)
     payment_delay_days: float = Field(0, ge=0, le=120, description="Дополнительная задержка оплаты")
     yield_factor: float = Field(1.0, ge=0.7, le=1.3)
+    climate_year: int | None = Field(
+        None, ge=1981, le=2100, description="Погода одного года из снимка NASA для всех выборок "
+        "(«как 2023 год»); пусто — все годы истории"
+    )
 
 
 class GenerateRequest(BaseModel):
     scenario: ScenarioIn = Field(default_factory=ScenarioIn)
     seed: int = 42
+
+
+class PlanChoice(BaseModel):
+    field_id: str
+    crop_id: str
+
+
+class UserPlanRequest(BaseModel):
+    """«Мой вариант» (FR-4.8): культура на каждом изменённом поле, остальные — как сейчас."""
+
+    farm_id: str
+    choices: list[PlanChoice] = Field(max_length=200)
+    scenario: ScenarioIn = Field(default_factory=ScenarioIn)
+    seed: int = 42
+
+    @model_validator(mode="after")
+    def one_choice_per_field(self) -> "UserPlanRequest":
+        ids = [choice.field_id for choice in self.choices]
+        if len(ids) != len(set(ids)):
+            raise ValueError("для поля можно указать только одну культуру")
+        return self
+
+
+class RunRequest(BaseModel):
+    """Прогон уже построенной стратегии через другой сценарий (М10)."""
+
+    strategy_id: str
+    scenario: ScenarioIn = Field(default_factory=ScenarioIn)
 
 
 class Decision(BaseModel):
@@ -141,6 +184,22 @@ class Provenance(BaseModel):
     warnings: list[str] = []
 
 
+class CropChoice(BaseModel):
+    crop_id: str
+    crop_name_ru: str
+    crop_name_en: str
+
+
+class FieldOptions(BaseModel):
+    """Какие культуры можно посеять на поле — для «Моего варианта»; первая — текущая."""
+
+    field_id: str
+    field_name: str
+    area_ha: float
+    current_crop_id: str
+    crops: list[CropChoice]
+
+
 class GenerateResponse(BaseModel):
     generation_id: str
     farm_id: str
@@ -150,6 +209,7 @@ class GenerateResponse(BaseModel):
     schemes_truncated: bool
     peak_decades: list[int]
     strategies: list[StrategyOut]
+    field_options: list[FieldOptions]
     excluded: list[ExcludedStrategy]
     provenance: Provenance
     result_hash: str
@@ -169,6 +229,26 @@ class CashflowResponse(BaseModel):
     months: list[CashflowMonth]
     gap: CashGapOut
     receivable_som: int = Field(description="Выручка, которая придёт после декабря (медиана)")
+    completeness: Literal["full", "partial"]
+    unknown_inputs: list[str] = []
+    provenance: Provenance
+
+
+class FeedMonth(BaseModel):
+    month: int
+    demand_t: float = Field(description="Потребность стада, т сухого вещества")
+    stock_t: Percentiles1 = Field(description="Запас на конец месяца, т СВ")
+    purchased_t: float = Field(description="Покупка, среднее по выборкам, т СВ")
+    sold_t: float = Field(description="Продажа излишка, среднее по выборкам, т СВ")
+
+
+class FeedResponse(BaseModel):
+    run_id: str
+    strategy_id: str
+    opening_stock_t: float
+    months: list[FeedMonth]
+    self_sufficiency: float = Field(description="0–1, медиана")
+    purchase_som: int = Field(description="Покупка корма за год, медиана")
     completeness: Literal["full", "partial"]
     unknown_inputs: list[str] = []
     provenance: Provenance

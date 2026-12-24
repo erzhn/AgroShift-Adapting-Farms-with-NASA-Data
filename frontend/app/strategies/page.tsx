@@ -7,8 +7,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import BreakpointList from "../../components/strategies/BreakpointList";
 import MoneyLane from "../../components/strategies/MoneyLane";
-import { CompareTable, StrategyCards } from "../../components/strategies/StrategyCards";
+import { CompareTable, StrategyCards, typeTitle } from "../../components/strategies/StrategyCards";
 import StressPanel from "../../components/strategies/StressPanel";
+import UserPlan from "../../components/strategies/UserPlan";
 import { money, percent, useLang } from "../../components/strategies/i18n";
 import css from "../../components/strategies/strategies.module.css";
 import {
@@ -34,7 +35,8 @@ function remember(key: string, value: string) {
 
 export default function StrategiesPage() {
   const [lang, t, setLang] = useLang();
-  const [data, setData] = useState<GenerateResponse | null>(null);
+  const [generated, setGenerated] = useState<GenerateResponse | null>(null);
+  const [mine, setMine] = useState<Strategy | null>(null); // «Мой вариант», собранный вручную
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [stage, setStage] = useState(-1); // −1 — не считаем; 0..3 — этап расчёта
   const [error, setError] = useState<string | null>(null);
@@ -47,14 +49,15 @@ export default function StrategiesPage() {
     window.clearInterval(timer.current);
     timer.current = window.setInterval(() => setStage((s) => Math.min(3, s + 1)), 350);
     try {
-      const generated = await generateStrategies(farm);
-      setData(generated);
+      const next = await generateStrategies(farm);
+      setGenerated(next);
+      setMine(null); // посчитан на прежних данных хозяйства
       remember(STORAGE_KEYS.built, farm);
       // по умолчанию — «Мой вариант»: с него начинается разговор о том, что менять
       const first =
-        generated.strategies.find((s) => s.types.includes("user")) ?? generated.strategies[0];
+        next.strategies.find((s) => s.types.includes("user")) ?? next.strategies[0];
       setSelectedId((current) =>
-        generated.strategies.some((s) => s.id === current) ? current : (first?.id ?? null),
+        next.strategies.some((s) => s.id === current) ? current : (first?.id ?? null),
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -79,6 +82,14 @@ export default function StrategiesPage() {
       window.clearInterval(timer.current);
     };
   }, [build]);
+
+  const data = useMemo<GenerateResponse | null>(
+    () =>
+      generated && mine
+        ? { ...generated, strategies: [...generated.strategies, mine] }
+        : generated,
+    [generated, mine],
+  );
 
   const selected = useMemo(
     () => data?.strategies.find((s) => s.id === selectedId) ?? null,
@@ -155,6 +166,21 @@ export default function StrategiesPage() {
           </section>
 
           <section className={css.section}>
+            <h2>{t.mine.title}</h2>
+            <p className={css.muted}>{t.mine.lead}</p>
+            <UserPlan
+              key={data.generation_id}
+              data={data}
+              onReady={(strategy) => {
+                setMine(strategy);
+                select(strategy);
+              }}
+              t={t}
+              lang={lang}
+            />
+          </section>
+
+          <section className={css.section}>
             <h2>{t.compare}</h2>
             <CompareTable data={data} selectedId={selectedId} onSelect={select} t={t} lang={lang} />
           </section>
@@ -163,7 +189,7 @@ export default function StrategiesPage() {
             <>
               <section className={css.section}>
                 <h2>
-                  {t.money} · {selected.types.map((k) => t.type[k]).join(" · ")}
+                  {t.money} · {typeTitle(selected, t)}
                 </h2>
                 <div className={css.panel}>
                   <MoneyLane runId={selected.run_id} month={month} onMonthChange={setMonth} />

@@ -3,9 +3,11 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+LOCAL_ENVIRONMENTS = {"dev", "test", "local"}
 
 
 class Settings(BaseSettings):
@@ -37,6 +39,15 @@ class Settings(BaseSettings):
     llm_provider: str = "none"
     llm_model: str = ""
     llm_api_key: str = ""
+
+    @model_validator(mode="after")
+    def _no_default_secret_outside_dev(self) -> "Settings":
+        weak = self.jwt_secret.startswith("change-me") or len(self.jwt_secret) < 32
+        if self.environment not in LOCAL_ENVIRONMENTS and weak:
+            raise ValueError(
+                "JWT_SECRET: вне dev/test нужен свой случайный секрет не короче 32 символов"
+            )
+        return self
 
 
 @lru_cache

@@ -112,6 +112,27 @@ class PlanResult:
         return "partial" if self.unknown_inputs else "full"
 
 
+def _feed_sale_price(
+    dm_by_crop: Mapping[str, np.ndarray], crops: Mapping[str, CropParams], cond: Conditions
+) -> np.ndarray | None:
+    """Цена излишка корма, сом за кг СВ, по выборкам: (S,).
+
+    В запасе сено и силос лежат вместе, поэтому излишек продаётся по средней цене, взвешенной
+    по урожаю СВ каждой культуры. Порядок полей на неё не влияет. None — цена хотя бы одной
+    кормовой культуры неизвестна (пропуск ≠ ноль) или кормовых культур нет.
+    """
+    if not dm_by_crop or any(crops[c].price_som_t is None for c in dm_by_crop):
+        return None
+    ids = sorted(dm_by_crop)
+    price = np.array([
+        crops[c].price_som_t / (1000.0 * crops[c].dm_share) * cond.price_mult(c) for c in ids
+    ])
+    weight = np.stack([dm_by_crop[c] for c in ids])  # (культуры, S)
+    total = weight.sum(axis=0)
+    mean = np.divide(price @ weight, total, out=np.full_like(total, price.mean()), where=total > 0)
+    return mean
+
+
 def evaluate_plan(
     parts: Sequence[PlanPart],
     crops: Mapping[str, CropParams],
@@ -129,7 +150,7 @@ def evaluate_plan(
     gross = np.zeros((n, DECADES))
     deficit = np.zeros((n, DECADES))
     yield_loss = np.zeros((len(parts), n))
-    feed_sale_price: float | None = None
+    feed_dm_by_crop: dict[str, np.ndarray] = {}  # crop_id -> (S,) кг СВ за год
     unknown: list[str] = []
 
     for i, part in enumerate(parts):
@@ -140,9 +161,9 @@ def evaluate_plan(
         harvest_t = part.area_ha * crop.yield_t_ha * establish * mult
         by_month = harvest_t[:, None] * np.asarray(crop.harvest_shares)[None, :]
         if crop.is_feed:
-            harvest_feed_dm += by_month * 1000.0 * crop.dm_share
-            if crop.price_som_t is not None:
-                feed_sale_price = crop.price_som_t / (1000.0 * crop.dm_share)
+            dm = by_month * 1000.0 * crop.dm_share
+            harvest_feed_dm += dm
+            feed_dm_by_crop[crop.crop_id] = feed_dm_by_crop.get(crop.crop_id, 0.0) + dm.sum(axis=1)
         else:
             volume[crop.crop_id] = volume.get(crop.crop_id, 0.0) + by_month
         var_cost += part.area_ha * np.asarray(crop.cost_som_ha_by_month)
@@ -177,12 +198,13 @@ def evaluate_plan(
         farm.feed_price_som_t / (1000.0 * farm.feed_dm_share) * cond.feed_price_factor * noise.feed
     )
     feed_cost = balance.purchased_dm_kg * buy_price[:, None]
+    feed_sale_price = _feed_sale_price(feed_dm_by_crop, crops, cond)
     if feed_sale_price is None:
         feed_sales = np.zeros((n, MONTHS))
         if balance.sold_dm_kg.any():
             unknown.append("price:feed_surplus")
     else:
-        feed_sales = balance.sold_dm_kg * feed_sale_price * cond.price_factor
+        feed_sales = balance.sold_dm_kg * feed_sale_price[:, None]
 
     milk = (
         np.asarray(farm.milk_income_by_month)[None, :]

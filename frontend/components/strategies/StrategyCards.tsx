@@ -14,7 +14,11 @@ interface Props {
   lang: Lang;
 }
 
-function typeTitle(s: Strategy, t: Dict): string {
+export function typeTitle(s: Strategy, t: Dict): string {
+  // «Мой вариант» — текущий план; план, где фермер сменил культуру, подписываем иначе
+  if (s.types.join() === "user" && s.decisions.some((d) => d.action !== "keep")) {
+    return t.mine.label;
+  }
   return s.types.map((kind) => t.type[kind]).join(" · ");
 }
 

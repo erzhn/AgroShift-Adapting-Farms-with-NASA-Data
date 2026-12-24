@@ -1,12 +1,20 @@
-"""strategies — заглушки по разделу 11.2 ТЗ. Реализация -> app/services + agroshift_core."""
+"""Стратегии: перебор схем (М11) и «Мой вариант». Реализация — app/services/strategies.py."""
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, status
 
+from app.api.deps import require
 from app.core.errors import NotImplementedYetError
-from app.schemas.strategies import GenerateRequest, GenerateResponse, StrategyOut
+from app.core.permissions import Obj
+from app.schemas.strategies import (
+    GenerateRequest,
+    GenerateResponse,
+    StrategyOut,
+    UserPlanRequest,
+)
 from app.services import strategies as service
 
-router = APIRouter(tags=["strategies"])
+router = APIRouter(tags=["strategies"], dependencies=[Depends(require(Obj.STRATEGIES, "R"))])
+CAN_WRITE = [Depends(require(Obj.STRATEGIES, "W"))]
 
 
 @router.post("/scenarios", summary="Создать сценарий")
@@ -18,6 +26,7 @@ def strategies_1() -> None:
     "/farms/{farm_id}/strategies:generate",
     summary="Построить варианты будущего",
     response_model=GenerateResponse,
+    dependencies=CAN_WRITE,
 )
 def generate_strategies(
     farm_id: str, req: GenerateRequest | None = Body(default=None)
@@ -39,9 +48,13 @@ def get_strategy(strategy_id: str) -> StrategyOut:
     return service.get_strategy(strategy_id)
 
 
-@router.post("/strategies", summary="Мой вариант")
-def strategies_5() -> None:
-    raise NotImplementedYetError("Мой вариант", "FR-4.8")
+@router.post(
+    "/strategies", summary="Мой вариант", response_model=StrategyOut,
+    status_code=status.HTTP_201_CREATED, dependencies=CAN_WRITE,
+)
+def create_user_plan(req: UserPlanRequest) -> StrategyOut:
+    """Культуры на полях выбирает фермер; поля, которых нет в списке, остаются как сейчас."""
+    return service.create_user_plan(req)
 
 
 @router.post("/goals", summary="План от цели")

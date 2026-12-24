@@ -1,4 +1,4 @@
-"""data — заглушки по разделу 11.2 ТЗ. Реализация -> app/services + agroshift_core."""
+"""data — происхождение чисел, обновление снимков, аналитика и PDF ещё не сделаны (501)."""
 
 from fastapi import APIRouter
 

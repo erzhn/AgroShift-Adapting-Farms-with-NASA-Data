@@ -1,4 +1,4 @@
-"""chat — заглушки по разделу 11.2 ТЗ. Реализация -> app/services + agroshift_core."""
+"""chat — ИИ-помощник ещё не сделан: эндпоинты отвечают 501 (ТЗ, раздел 10)."""
 
 from fastapi import APIRouter
 

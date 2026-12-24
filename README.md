@@ -6,9 +6,10 @@
 
 NASA Space Apps Challenge 2026 · челлендж **«Field Shift: Adapting Farms with NASA Data»** · Бишкек, 14–15 ноября 2026.
 
-> **Статус:** реализованы хозяйства и справочники, главный экран, профиль и модуль
-> стратегий/денег. Вода и климат пока используют демонстрационные оценки; часть
-> остальных модулей остаётся каркасом. [Все 7 задач Баямана](docs/bayaman-complete.md).
+> **Статус.** Работают: хозяйства и справочники, водный баланс на данных NASA POWER, варианты
+> развития с деньгами и стресс-тестом, план канала. Не сделаны: вход по SMS, ИИ-помощник,
+> план-факт, экономика сада на годы вперёд, отчёты PDF — эти эндпоинты отвечают 501.
+> Подробности — в [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -69,14 +70,15 @@ docker compose down -v                             # остановить и у�
 ├── docker-compose.yml        db (PostGIS) + api + frontend (+ adminer в профиле tools)
 ├── .env.example              переменные окружения → скопировать в .env
 ├── docs/architecture.md      слои, потоки данных, договорённости
+├── docs/model-changelog.md   что менялось в формулах и как это меняет числа
 ├── frontend/                 Next.js: хозяйство, профиль, справочники, стратегии
 └── backend/
     ├── Dockerfile
-    ├── requirements.txt / requirements-dev.txt
+    ├── requirements.txt / requirements-dev.txt / constraints.txt (точные версии)
     ├── alembic/              миграции БД
     ├── app/                  API-шлюз FastAPI
     │   ├── main.py           точка входа, /health
-    │   ├── api/v1/endpoints/ эндпоинты по разделу 11.2 ТЗ (сейчас заглушки 501)
+    │   ├── api/v1/endpoints/ эндпоинты по разделу 11.2 ТЗ
     │   ├── core/             config, ошибки RFC 9457, JWT, матрица прав (4.3), i18n
     │   ├── db/               Base, сессия
     │   ├── models/           ORM — все сущности раздела 7.1 (35 таблиц)
@@ -140,9 +142,13 @@ docker compose down -v                             # остановить и у�
 - **Пропуск ≠ ноль**: неизвестное значение — `None` + флаг `completeness = partial`.
 - **Ошибки API** — `application/problem+json` (RFC 9457), бросать `ProblemError` из `app/core/errors.py`.
 - **Изменили модель БД** → `alembic revision --autogenerate` → проверить файл миграции → закоммитить.
-- **Секреты** — только в `.env`, в репозиторий не коммитим.
+- **Изменили формулу** → поднять `MODEL_VERSION` и дописать [журнал модели](docs/model-changelog.md).
+- **Права** — `require(объект, действие)` из `app/api/deps.py` по матрице 4.3 ТЗ; роль демо-режима
+  приходит в заголовке `X-Demo-Role` (без него — `farmer`).
+- **Секреты** — только в `.env`, в репозиторий не коммитим. Вне `ENVIRONMENT=dev` нужен свой
+  `JWT_SECRET` не короче 32 символов, иначе API не запустится.
 - **Ветки**: `main` — рабочая; задачи — в `feat/<что-делаем>`, слияние через PR.
-- **Перед коммитом**: `ruff check . --fix` и `pytest`.
+- **Перед коммитом**: `ruff check . --fix` и `pytest`; для интерфейса `npm run lint`, `npm run typecheck`, `npm test`.
 
 ## Данные NASA
 

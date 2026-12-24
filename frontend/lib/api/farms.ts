@@ -1,3 +1,5 @@
+import { request } from "./base";
+
 import type { Point, Polygon } from "geojson";
 
 export type Language = "ru" | "ky" | "en";
@@ -117,33 +119,6 @@ export interface FieldWrite {
   };
 }
 
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Demo-Role": "farmer",
-      ...init.headers,
-    },
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    const errors = body.errors
-      ?.map((e: { msg: string }) => e.msg.replace(/^Value error, /, ""))
-      .join(". ");
-    throw new ApiError(errors || body.detail || `HTTP ${response.status}`, response.status);
-  }
-  return response.status === 204 ? (undefined as T) : response.json();
-}
 export const api = {
   farms: async () => {
     const items: Farm[] = [];

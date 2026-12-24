@@ -15,9 +15,9 @@
 севооборот) или суммы не переданы — стратегия не выдаётся, возвращается причина.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from itertools import islice, product
+from itertools import combinations, product
 
 import numpy as np
 
@@ -30,16 +30,56 @@ WATER_LIGHT_INCOME_SHARE = 0.85
 def enumerate_schemes[T](
     options_per_field: Sequence[Sequence[T]], limit: int = MAX_SCHEMES
 ) -> tuple[list[tuple[T, ...]], bool]:
-    """Все комбинации «по одному варианту на поле» в детерминированном порядке.
+    """Комбинации «по одному варианту на поле» в детерминированном порядке.
 
     Возвращает (схемы, обрезано ли). Первый вариант каждого поля — текущий план, поэтому
     схема с индексом 0 — это «Мой вариант».
+
+    Если комбинаций больше `limit`, берём схемы по числу изменённых полей: сначала все с одним
+    изменением, потом с двумя и так далее; уровень, который не помещается целиком, прорежен
+    равномерно. Просто первые `limit` комбинаций меняли бы только последние поля хозяйства.
     """
     total = 1
     for options in options_per_field:
         total *= max(1, len(options))
-    schemes = list(islice(product(*options_per_field), limit))
-    return schemes, total > limit
+    if total <= limit:
+        return list(product(*options_per_field)), False
+
+    current = tuple(options[0] for options in options_per_field)
+    schemes = [current]
+    changeable = [i for i, options in enumerate(options_per_field) if len(options) > 1]
+    for changes in range(1, len(changeable) + 1):
+        room = limit - len(schemes)
+        if room <= 0:
+            break
+        size = _level_size([len(options_per_field[i]) - 1 for i in changeable], changes)
+        level = _schemes_with_changes(options_per_field, current, changeable, changes)
+        # ровно min(size, room) схем, равномерно по всему уровню
+        schemes.extend(
+            scheme for i, scheme in enumerate(level) if i * room // size != (i - 1) * room // size
+        )
+    return schemes, True
+
+
+def _level_size(alternatives: Sequence[int], changes: int) -> int:
+    """Сколько схем отличается от текущего плана ровно на `changes` полях."""
+    ways = [1] + [0] * changes
+    for count in alternatives:
+        for k in range(changes, 0, -1):
+            ways[k] += ways[k - 1] * count
+    return ways[changes]
+
+
+def _schemes_with_changes[T](
+    options_per_field: Sequence[Sequence[T]], current: tuple[T, ...],
+    changeable: Sequence[int], changes: int,
+) -> Iterator[tuple[T, ...]]:
+    for fields in combinations(changeable, changes):
+        for picked in product(*(options_per_field[i][1:] for i in fields)):
+            scheme = list(current)
+            for i, option in zip(fields, picked, strict=True):
+                scheme[i] = option
+            yield tuple(scheme)
 
 
 @dataclass(frozen=True)

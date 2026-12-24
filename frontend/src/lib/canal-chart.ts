@@ -30,7 +30,10 @@ export function buildCanalChartData(
     return {
       decade,
       supply_head_m3:
-        calculated?.supply_head_m3 ?? supplyByDecade.get(decade)?.volume_m3 ?? null,
+        // подача на экране (в том числе ещё не сохранённая) важнее той, с которой считали план
+        supplyByDecade.has(decade)
+          ? supplyByDecade.get(decade)!.volume_m3
+          : (calculated?.supply_head_m3 ?? null),
       demand_head_before_m3: calculated?.demand_head_before_m3 ?? 0,
       demand_head_after_m3: calculated?.demand_head_after_m3 ?? 0,
     };

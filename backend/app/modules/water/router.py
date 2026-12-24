@@ -2,14 +2,17 @@
 
 from datetime import date
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from app.api.deps import current_principal, require
 from app.core.errors import ProblemError
+from app.core.permissions import Obj
 from app.modules.water import service
 from app.modules.water.climate_store import NoSnapshotError
 from app.modules.water.schemas import ClimateResponse, DataSourcesResponse, WaterBalanceResponse
 
-router = APIRouter(tags=["water"])
+router = APIRouter(tags=["water"], dependencies=[Depends(current_principal)])
+CAN_READ_FIELD = [Depends(require(Obj.FARM_PROFILE, "R"))]
 
 
 def _guard(call, *args, **kwargs):
@@ -22,7 +25,7 @@ def _guard(call, *args, **kwargs):
 
 
 @router.get("/fields/{field_id}/climate", response_model=ClimateResponse,
-            summary="Климат поля из снимка NASA POWER + ET0")
+            summary="Климат поля из снимка NASA POWER + ET0", dependencies=CAN_READ_FIELD)
 def field_climate(
     field_id: str,
     date_from: date | None = Query(None, alias="from", description="начало периода, ISO"),
@@ -36,7 +39,7 @@ def field_climate(
 
 
 @router.get("/fields/{field_id}/water-balance", response_model=WaterBalanceResponse,
-            summary="Водный баланс поля по декадам")
+            summary="Водный баланс поля по декадам", dependencies=CAN_READ_FIELD)
 def field_water_balance(
     field_id: str,
     strategy: str | None = Query(None, description="id стратегии; пусто — текущий план"),

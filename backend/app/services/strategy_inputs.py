@@ -65,6 +65,7 @@ class Scn:
     feed_price_factor: float = 1.0
     payment_delay_days: float = 0.0
     yield_factor: float = 1.0
+    climate_year: int | None = None  # погода одного года во всех выборках («как 2023 год»)
 
     def water_key(self) -> tuple:
         """Часть сценария, от которой зависит модель воды (ключ кэша)."""
@@ -74,6 +75,7 @@ class Scn:
             round(self.temp_delta_c, 3),
             round(self.precip_factor, 4),
             self.water_months,
+            self.climate_year,
         )
 
 
@@ -102,6 +104,8 @@ class FieldInfo:
     area_ha: float
     crop_id: str  # текущая культура = «Мой вариант»
     raw: Any = None
+    # Очередь полива из того же чтения хозяйства, что и поле. None — модуль воды ищет её сам.
+    water: Any = None
 
 
 @dataclass(frozen=True)
@@ -123,15 +127,44 @@ class FarmInputs:
     years: tuple[int, ...]
     status: dict[str, str]  # {"farm": "stub"|"service", "water": "stub"|"service"}
     warnings: tuple[str, ...] = ()
+    climate_version: tuple[str, ...] = ()  # sha256 снимков климата
     _water_fn: Any = field(default=None, repr=False, compare=False)
 
     def simulate(self, fld: FieldInfo, crop: CropInfo, scn: Scn) -> FieldSims:
-        if self._water_fn is not None:
-            try:
-                return _simulate_external(self._water_fn, fld, crop, scn, self.years)
-            except Exception:  # noqa: BLE001 — чужой модуль не должен ронять экран стратегий
-                log.exception("water.simulate_field упал — считаю на заглушке")
-        return stub_simulate(crop, scn, self.years)
+        """Вода по годам. Заглушка работает, только если на ней считается всё хозяйство.
+
+        Подменять заглушкой отдельное поле нельзя: ответ остался бы помечен как расчёт на
+        данных NASA, а стратегии сравнивались бы на разных моделях.
+        """
+        if self._water_fn is None:
+            return stub_simulate(crop, scn, self.years)
+        try:
+            return _simulate_external(self._water_fn, fld, crop, scn, self.years)
+        except Exception as exc:
+            from app.core.errors import ProblemError
+
+            log.exception("water.simulate_field: поле %s, культура %s", fld.id, crop.name_ru)
+            status = 422 if isinstance(exc, ValueError) else 503
+            raise ProblemError(
+                status, "Unprocessable Entity" if status == 422 else "Service Unavailable",
+                f"Модель воды не посчитала «{crop.name_ru}» на поле «{fld.name}»: {exc}",
+            ) from exc
+
+    def water_signature(self) -> list:
+        """Всё, что читает модель воды: почва, полив, очередь, сроки, параметры культур."""
+        from app.modules.water.inputs import CropInput, FieldInput
+
+        rows: list = [list(self.climate_version)]
+        for f in self.fields:
+            if f.raw is not None:
+                # источники значений на числа не влияют — в отпечаток не входят
+                rows.append(repr(replace(FieldInput.from_any(f.raw, f.water), sources=())))
+        for crop_id, c in sorted(self.crops.items()):
+            rules = (c.sowing_mmdd, c.perennial, c.repeat_allowed, c.plantable,
+                     c.uproot_cost_som_ha, c.agro_status, c.kc, c.stage_days, c.ky)
+            raw = None if c.raw is None else repr(CropInput.from_any(c.raw))
+            rows.append([crop_id, repr(rules), raw])
+        return rows
 
 
 # ----------------------------------------------------------------------------- демо-данные
@@ -267,8 +300,19 @@ def _kc_by_decade(crop: CropInfo) -> np.ndarray:
     return np.bincount(DAY_DECADE, weights=daily, minlength=DECADES) / DECADE_DAYS
 
 
+def _repeat_year(one: FieldSims, n: int) -> FieldSims:
+    """Погода одного года во всех выборках: между выборками меняются только цены."""
+    return FieldSims(
+        np.repeat(one.yield_mult, n), np.repeat(one.gross_mm, n, axis=0),
+        np.repeat(one.deficit_mm, n, axis=0),
+    )
+
+
 def stub_simulate(crop: CropInfo, scn: Scn, years: tuple[int, ...]) -> FieldSims:
     """Упрощённый декадный баланс «ведро» на 1 га. ЗАГЛУШКА до simulate_field Ислама."""
+    if scn.climate_year is not None:
+        one = stub_simulate(crop, replace(scn, climate_year=None), (scn.climate_year,))
+        return _repeat_year(one, len(years))
     anomalies = stub_year_anomalies(years)
     n = len(years)
     month = np.arange(DECADES) // 3
@@ -500,13 +544,18 @@ def _simulate_external(
     fn: Any, fld: FieldInfo, crop: CropInfo, scn: Scn, years: tuple[int, ...]
 ) -> FieldSims:
     """Вызов water.simulate_field по годам и приведение FieldSeason к массивам на 1 га."""
+    if scn.climate_year is not None:
+        base = replace(scn, climate_year=None)
+        one = _simulate_external(fn, fld, crop, base, (scn.climate_year,))
+        return _repeat_year(one, len(years))
+    extra = {} if fld.water is None else {"water": fld.water}
     n = len(years)
     mult = np.ones(n)
     gross = np.zeros((n, DECADES))
     deficit = np.zeros((n, DECADES))
     for i, year in enumerate(years):
         sowing = date(year, *crop.sowing_mmdd)
-        season = fn(fld.raw or fld, crop.raw or crop, sowing, scn, year)
+        season = fn(fld.raw or fld, crop.raw or crop, sowing, scn, year, **extra)
         mult[i] = float(_pick(season, "yield_multiplier", "yield_mult", "yield_factor"))
         for k, row in enumerate(_pick(season, "decades", "by_decade")):
             d = int(_pick(row, "decade", "decade_index", "index", default=k + 1)) - 1
@@ -519,6 +568,12 @@ def _simulate_external(
             gross[i, d] = float(gross_mm)
             deficit[i, d] = float(deficit_mm)
     return FieldSims(mult, gross, deficit)
+
+
+def _climate_version() -> tuple[str, ...]:
+    from app.modules.water.climate_store import snapshot_metas
+
+    return tuple(meta["sha256"] for meta in snapshot_metas())
 
 
 def load_inputs(farm_id: str) -> FarmInputs:
@@ -548,7 +603,8 @@ def load_inputs(farm_id: str) -> FarmInputs:
         try:
             years = tuple(int(y) for y in history())
             if years:
-                candidate = replace(inputs, years=years, _water_fn=simulate)
+                candidate = replace(inputs, years=years, _water_fn=simulate,
+                                    climate_version=_climate_version())
                 _simulate_external(  # пробный вызов: контракт действительно выполняется?
                     simulate, candidate.fields[0], candidate.crops[candidate.fields[0].crop_id],
                     Scn(), years[:1],

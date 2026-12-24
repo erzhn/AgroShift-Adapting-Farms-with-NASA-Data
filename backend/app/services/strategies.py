@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+from dataclasses import replace
 from datetime import date
 from typing import NamedTuple
 
@@ -45,8 +46,9 @@ from app.services.strategy_inputs import (
 log = logging.getLogger(__name__)
 
 # Версия правил выбора стратегий: входит в ключ кэша прогонов, чтобы после смены правил
-# не отдавались сохранённые ответы, посчитанные по-старому. 2 — финансирование сверх лимита.
-SELECTION_RULES = 2
+# не отдавались сохранённые ответы, посчитанные по-старому. 2 — финансирование сверх лимита,
+# 3 — равномерный перебор больших хозяйств и отпечаток входов в записи прогона.
+SELECTION_RULES = 3
 PRICE_SIGMA = 0.15  # шум цен продукции между годами (оценка; раздел 8.10 допускает до 0,25)
 MILK_SIGMA = 0.05
 FEED_SIGMA = 0.15
@@ -89,6 +91,7 @@ def _scn(s: sch.ScenarioIn) -> Scn:
         feed_price_factor=s.feed_price_factor,
         payment_delay_days=s.payment_delay_days,
         yield_factor=s.yield_factor,
+        climate_year=s.climate_year,
     )
 
 
@@ -183,6 +186,15 @@ class Engine:
                     return False
         return True
 
+    def check_scenario(self, scenario: sch.ScenarioIn) -> None:
+        year = scenario.climate_year
+        if year is not None and year not in self.inputs.years:
+            raise ProblemError(
+                422, "Unprocessable Entity",
+                f"Погоды {year} года нет в снимке: доступны "
+                f"{min(self.inputs.years)}–{max(self.inputs.years)}",
+            )
+
     def field(self, field_id: str) -> FieldInfo:
         return next(f for f in self.inputs.fields if f.id == field_id)
 
@@ -251,6 +263,25 @@ class Engine:
                         area_ha=spec.area_ha, action=action, capex_som=_int(spec.capex_som),
                     )
                 )
+        return out
+
+    def field_options(self) -> list[sch.FieldOptions]:
+        out = []
+        for fld, options in zip(self.inputs.fields, self.options, strict=True):
+            planted = [s.crop_id for o in options[1:] for s in o if s.new_planting]
+            out.append(
+                sch.FieldOptions(
+                    field_id=fld.id, field_name=fld.name, area_ha=fld.area_ha,
+                    current_crop_id=fld.crop_id,
+                    crops=[
+                        sch.CropChoice(
+                            crop_id=cid, crop_name_ru=self.inputs.crops[cid].name_ru,
+                            crop_name_en=self.inputs.crops[cid].name_en,
+                        )
+                        for cid in (fld.crop_id, *planted)
+                    ],
+                )
+            )
         return out
 
     def describe(self, scheme: Scheme, against: Scheme) -> tuple[str, str]:
@@ -324,6 +355,7 @@ _store_lock = threading.Lock()
 
 
 def _fingerprint(inputs: FarmInputs) -> str:
+    """Отпечаток всех входов расчёта: изменилось любое из них — это уже другой прогон."""
     return result_hash(
         {
             "fields": [(f.id, f.area_ha, f.crop_id) for f in inputs.fields],
@@ -331,6 +363,8 @@ def _fingerprint(inputs: FarmInputs) -> str:
             "econ": repr(inputs.econ),
             "years": inputs.years,
             "status": inputs.status,
+            "water": inputs.water_signature(),
+            "model": MODEL_VERSION,
         }
     )
 
@@ -391,11 +425,14 @@ def _run_context(run_id: str) -> tuple[dict, dict, Engine, Scheme]:
     if run is None:
         raise NotFoundError("Run", run_id)
     engine = _engine(record["farm_id"], record["seed"])
-    scheme: Scheme = tuple(tuple(PartSpec(*spec) for spec in option) for option in run["scheme"])
-    if len(scheme) != len(engine.inputs.fields):
+    if record.get("fingerprint") != _fingerprint(engine.inputs):
+        # прогон неизменяем: пересчитать его на новых данных под старым id нельзя
         raise ProblemError(
-            409, "Conflict", "Поля хозяйства изменились — постройте варианты будущего заново"
+            409, "Conflict",
+            "Данные хозяйства изменились после этого расчёта — постройте варианты будущего заново",
+            type_="https://agroshift.app/problems/stale-run",
         )
+    scheme: Scheme = tuple(tuple(PartSpec(*spec) for spec in option) for option in run["scheme"])
     return record, run, engine, scheme
 
 
@@ -424,9 +461,11 @@ def _metrics(
 def generate(farm_id: str, req: sch.GenerateRequest) -> sch.GenerateResponse:
     """POST /farms/{id}/strategies:generate — перебор схем и выбор по целям (М11)."""
     engine = _engine(farm_id, req.seed)
+    engine.check_scenario(req.scenario)
     scn = _scn(req.scenario)
+    fingerprint = _fingerprint(engine.inputs)
     generation_id = result_hash(
-        [farm_id, _fingerprint(engine.inputs), repr(scn), req.seed, MODEL_VERSION, SELECTION_RULES]
+        [farm_id, fingerprint, repr(scn), req.seed, SELECTION_RULES]
     )[:10]
     cached = _load(generation_id)
     if cached is not None:
@@ -466,41 +505,13 @@ def generate(farm_id: str, req: sch.GenerateRequest) -> sch.GenerateResponse:
     runs: dict[str, dict] = {}
     for (i, kinds), share in zip(by_scheme.items(), shares, strict=True):
         scheme = engine.schemes[i]
-        parts, res = results[i]
-        metrics = _metrics(engine, parts, res, peak, float(share) if len(by_scheme) > 1 else None)
-        experimental = any(
-            engine.inputs.crops[s.crop_id].agro_status != "approved" for o in scheme for s in o
+        strategy = _strategy_out(
+            engine, generation_id, kinds, scheme, results[i], peak,
+            float(share) if len(by_scheme) > 1 else None,
+            _financing_out(engine, results[i][1], kinds, selection.financed),
         )
-        flags = []
-        if metrics.cash_gap.probability > P_GAP_LIMIT:
-            flags.append("cash_gap_risk")
-        if "income" in kinds and len(by_scheme) > 1 and share < 0.6:
-            flags.append("depends_on_conditions")
-        if experimental:
-            flags.append("experimental")
-        if res.unknown_inputs:
-            flags.append("incomplete")
-        if metrics.unsold:
-            flags.append("no_buyer")
-        if not engine.rotation_ok(scheme):
-            flags.append("rotation_violation")
-        financing = _financing_out(engine, res, kinds, selection.financed)
-        if financing is not None:
-            flags.append("needs_financing")
-        summary_ru, summary_en = engine.describe(scheme, user_scheme)
-        if i == 0:
-            summary_ru, summary_en = "Текущий план без изменений", "Current plan, no changes"
-        strategy_id, run_id = f"s_{generation_id}_{kinds[0]}", f"r_{generation_id}_{kinds[0]}"
-        strategies.append(
-            sch.StrategyOut(
-                id=strategy_id, run_id=run_id, farm_id=farm_id, types=kinds,
-                decisions=engine.decisions(scheme), summary_ru=summary_ru, summary_en=summary_en,
-                metrics=metrics, flags=flags, financing=financing,
-                agro_status="experimental" if experimental else "approved",
-                completeness=res.completeness, unknown_inputs=list(res.unknown_inputs),
-            )
-        )
-        stored = {"strategy_id": strategy_id, "scheme": [list(map(list, o)) for o in scheme]}
+        strategies.append(strategy)
+        stored = {"strategy_id": strategy.id, "scheme": [list(map(list, o)) for o in scheme]}
         for kind in kinds:  # одна схема доступна по id любой совпавшей стратегии
             runs[f"r_{generation_id}_{kind}"] = stored
 
@@ -508,6 +519,7 @@ def generate(farm_id: str, req: sch.GenerateRequest) -> sch.GenerateResponse:
         generation_id=generation_id, farm_id=farm_id, farm_name=engine.inputs.name,
         scenario=req.scenario, schemes_checked=k, schemes_truncated=engine.truncated,
         peak_decades=[int(d) + 1 for d in peak], strategies=strategies,
+        field_options=engine.field_options(),
         excluded=[
             sch.ExcludedStrategy(
                 type=kind, constraint=why["constraint"], p_gap_limit=why["p_gap_limit"],
@@ -522,11 +534,115 @@ def generate(farm_id: str, req: sch.GenerateRequest) -> sch.GenerateResponse:
     _save(
         {
             "generation_id": generation_id, "farm_id": farm_id, "seed": req.seed,
+            "fingerprint": fingerprint,
             "scenario": req.scenario.model_dump(mode="json"), "runs": runs,
             "response": response.model_dump(mode="json"),
         }
     )
     return response
+
+
+def _strategy_out(
+    engine: Engine, generation_id: str, kinds: list[str], scheme: Scheme,
+    outcome: tuple[list[PlanPart], PlanResult], peak: np.ndarray, share: float | None,
+    financing: sch.FinancingOut | None,
+) -> sch.StrategyOut:
+    """Карточка стратегии: решения, метрики и предупреждения для одной схемы."""
+    parts, res = outcome
+    metrics = _metrics(engine, parts, res, peak, share)
+    experimental = any(
+        engine.inputs.crops[s.crop_id].agro_status != "approved" for o in scheme for s in o
+    )
+    flags = []
+    if metrics.cash_gap.probability > P_GAP_LIMIT:
+        flags.append("cash_gap_risk")
+    if "income" in kinds and share is not None and share < 0.6:
+        flags.append("depends_on_conditions")
+    if experimental:
+        flags.append("experimental")
+    if res.unknown_inputs:
+        flags.append("incomplete")
+    if metrics.unsold:
+        flags.append("no_buyer")
+    if not engine.rotation_ok(scheme):
+        flags.append("rotation_violation")
+    if financing is not None:
+        flags.append("needs_financing")
+    current = engine.schemes[0]
+    if scheme == current:
+        summary_ru, summary_en = "Текущий план без изменений", "Current plan, no changes"
+    else:
+        summary_ru, summary_en = engine.describe(scheme, current)
+    return sch.StrategyOut(
+        id=f"s_{generation_id}_{kinds[0]}", run_id=f"r_{generation_id}_{kinds[0]}",
+        farm_id=engine.inputs.farm_id, types=kinds,
+        decisions=engine.decisions(scheme), summary_ru=summary_ru, summary_en=summary_en,
+        metrics=metrics, flags=flags, financing=financing,
+        agro_status="experimental" if experimental else "approved",
+        completeness=res.completeness, unknown_inputs=list(res.unknown_inputs),
+    )
+
+
+def _single_run(
+    engine: Engine, farm_id: str, scheme: Scheme, kind: str, scenario: sch.ScenarioIn
+) -> sch.StrategyOut:
+    """Посчитать и сохранить одну схему вне перебора («Мой вариант» или другой сценарий)."""
+    engine.check_scenario(scenario)
+    scn = _scn(scenario)
+    fingerprint = _fingerprint(engine.inputs)
+    stored_scheme = [list(map(list, option)) for option in scheme]
+    generation_id = result_hash(
+        ["single", farm_id, fingerprint, repr(scn), engine.seed, kind, stored_scheme]
+    )[:10]
+    cached = _load(generation_id)
+    if cached is not None:
+        return sch.StrategyOut.model_validate(cached["response"]["strategies"][0])
+    _, current = engine.run(engine.schemes[0], scn)
+    peak = np.sort(np.argsort(-current.gross_m3.mean(axis=0), kind="stable")[:3])
+    strategy = _strategy_out(
+        engine, generation_id, [kind], scheme, engine.run(scheme, scn), peak, None, None
+    )
+    _save(
+        {
+            "generation_id": generation_id, "farm_id": farm_id, "seed": engine.seed,
+            "fingerprint": fingerprint, "scenario": scenario.model_dump(mode="json"),
+            "runs": {strategy.run_id: {"strategy_id": strategy.id, "scheme": stored_scheme}},
+            "response": {"strategies": [strategy.model_dump(mode="json")]},
+        }
+    )
+    return strategy
+
+
+def create_user_plan(req: sch.UserPlanRequest) -> sch.StrategyOut:
+    """POST /strategies — «Мой вариант» (FR-4.8): фермер сам выбирает культуры."""
+    engine = _engine(req.farm_id, req.seed)
+    wanted = {choice.field_id: choice.crop_id for choice in req.choices}
+    unknown = set(wanted) - {f.id for f in engine.inputs.fields}
+    if unknown:
+        raise ProblemError(
+            422, "Unprocessable Entity", f"В хозяйстве нет полей: {', '.join(sorted(unknown))}"
+        )
+    scheme = []
+    for fld, options in zip(engine.inputs.fields, engine.options, strict=True):
+        crop_id = wanted.get(fld.id, fld.crop_id)
+        option = options[0] if crop_id == fld.crop_id else next(
+            (o for o in options[1:] if any(s.new_planting and s.crop_id == crop_id for s in o)),
+            None,
+        )
+        if option is None:
+            raise ProblemError(
+                422, "Unprocessable Entity",
+                f"Культуру {crop_id} нельзя посеять на поле «{fld.name}»",
+            )
+        scheme.append(option)
+    return _single_run(engine, req.farm_id, tuple(scheme), "user", req.scenario)
+
+
+def run_scenario(req: sch.RunRequest) -> sch.StrategyOut:
+    """POST /runs — та же стратегия в других условиях; исходный прогон не меняется."""
+    strategy = get_strategy(req.strategy_id)
+    record, _, engine, scheme = _run_context(strategy.run_id)
+    return _single_run(engine, record["farm_id"], scheme, strategy.types[0], req.scenario)
 
 
 def _financing_out(
@@ -619,6 +735,37 @@ def get_cashflow(run_id: str) -> sch.CashflowResponse:
     )
 
 
+def get_feed(run_id: str) -> sch.FeedResponse:
+    """GET /runs/{id}/feed — кормовой баланс по месяцам (М8), тонны сухого вещества."""
+    record, run, engine, scheme = _run_context(run_id)
+    _, res = engine.run(scheme, _scn(sch.ScenarioIn.model_validate(record["scenario"])))
+    econ, feed = engine.inputs.econ, res.feed
+
+    def tonnes(kg: float) -> float:
+        return round(float(kg) / 1000.0, 1)
+
+    stock = percentiles(feed.stock_dm_kg)
+    return sch.FeedResponse(
+        run_id=run_id, strategy_id=run["strategy_id"],
+        opening_stock_t=tonnes(econ.feed_opening_stock_dm_kg),
+        months=[
+            sch.FeedMonth(
+                month=m + 1, demand_t=tonnes(econ.feed_demand_dm_kg[m]),
+                stock_t=sch.Percentiles1(
+                    p10=tonnes(stock[0][m]), p50=tonnes(stock[1][m]), p90=tonnes(stock[2][m])
+                ),
+                purchased_t=tonnes(feed.purchased_dm_kg[:, m].mean()),
+                sold_t=tonnes(feed.sold_dm_kg[:, m].mean()),
+            )
+            for m in range(12)
+        ],
+        self_sufficiency=round(float(np.percentile(feed.self_sufficiency, 50)), 2),
+        purchase_som=_int(np.percentile(res.flows["feed_purchase"].sum(axis=1), 50)),
+        completeness=res.completeness, unknown_inputs=list(res.unknown_inputs),
+        provenance=engine.provenance(),
+    )
+
+
 # ----------------------------------------------------------------------------- М12: стресс-тест
 
 
@@ -630,6 +777,7 @@ def stress(run_id: str, req: sch.StressRequest) -> sch.StressResponse:
     """POST /runs/{id}/stress — A, B, C и цена адаптации (М12)."""
     started = time.perf_counter()
     record, _, engine, scheme = _run_context(run_id)
+    engine.check_scenario(req)
     base = _scn(sch.ScenarioIn.model_validate(record["scenario"]))
     new = _scn(req)
     reserve = engine.inputs.econ.reserve_som
@@ -790,7 +938,8 @@ def get_breakpoints(run_id: str) -> sch.BreakpointsResponse:
         current = dict(base.price_factors).get(key, 1.0)
         factors.append(("price", key, current, 0.30, 0.005, "percent", 0.25, with_price(key)))
 
-    water_index = _water_year_index(engine, scheme, base)
+    # «Сколько раз так было» считаем по всем годам, даже если план посчитан на погоде одного
+    water_index = _water_year_index(engine, scheme, replace(base, climate_year=None))
     year_values: dict[str, tuple[np.ndarray, bool]] = {
         "water_supply_factor": (water_index * base.water_supply_factor, True)
     }

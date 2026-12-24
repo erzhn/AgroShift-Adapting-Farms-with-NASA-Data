@@ -46,7 +46,7 @@ def test_water_right_of_the_farm_is_shared_by_area(bundle):
     right = farm.water_rights[0]
     total = sum(f.area_ha for f in farm.fields if f.irrigation_method.value != "none")
     for field in farm.fields:
-        water = WaterInput.from_any(sources._water_from_farm(farm, field))
+        water = WaterInput.from_any(sources.water_from_farm(farm, field))
         assert water.turn_interval_days == right.turn_interval_days
         assert water.turn_hours == right.turn_hours and water.flow_l_s == right.flow_l_s
         assert water.share == pytest.approx(field.area_ha / total)
@@ -66,7 +66,7 @@ def test_simulate_field_with_farms_objects(bundle):
     for field in farm.fields:
         crop, sowing = _plan(bundle, field)
         season = service.simulate_field(field, crop, sowing, None, 2020,
-                                        water=sources._water_from_farm(farm, field))
+                                        water=sources.water_from_farm(farm, field))
         assert season.field_id == str(field.id) and season.crop_code == crop.code
         assert 0.0 <= season.yield_multiplier <= 1.0
         assert abs(season.balance_error_mm) <= 0.5
@@ -91,7 +91,7 @@ def test_scenario_presets_are_understood(bundle):
     farm = bundle.farm
     field = farm.fields[0]
     crop, sowing = _plan(bundle, field)
-    water = sources._water_from_farm(farm, field)
+    water = sources.water_from_farm(farm, field)
     base = service.simulate_field(field, crop, sowing, None, 2020, water=water)
     less = service.simulate_field(field, crop, sowing, minus_20, 2020, water=water)
     assert less.totals.received_m3 < base.totals.received_m3

@@ -1,9 +1,9 @@
 // Клиент API модуля «Вода и климат». Типы повторяют backend/app/modules/water/schemas.py.
 // Единицы: вода — мм и м³ (1 мм на 1 га = 10 м³), даты — ISO, декады — индекс 1..36.
 
-// relative by default: Next rewrites /api/* to the backend (next.config.ts)
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
-const BASE = `${API_URL}/api/v1`;
+import { request } from "./base";
+
+export { ApiError } from "./base";
 
 export type StageName = "ini" | "dev" | "mid" | "late";
 export type DecadeStatus = "ok" | "deficit_lt20" | "deficit_ge20";
@@ -258,26 +258,14 @@ export interface FieldClimate {
   attribution: string;
 }
 
-export class ApiError extends Error {
-  constructor(public status: number, public title: string, public detail?: string) {
-    super(detail ?? title);
-  }
-}
-
-async function get<T>(path: string, params: Record<string, unknown> = {},
-                      signal?: AbortSignal): Promise<T> {
+function get<T>(path: string, params: Record<string, unknown> = {},
+                signal?: AbortSignal): Promise<T> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
   }
   const qs = query.toString();
-  const response = await fetch(`${BASE}${path}${qs ? `?${qs}` : ""}`, { signal });
-  if (!response.ok) {
-    // ошибки API — RFC 9457 (application/problem+json)
-    const problem = await response.json().catch(() => ({}));
-    throw new ApiError(response.status, problem.title ?? response.statusText, problem.detail);
-  }
-  return response.json() as Promise<T>;
+  return request(`${path}${qs ? `?${qs}` : ""}`, { signal });
 }
 
 export interface WaterBalanceOptions {

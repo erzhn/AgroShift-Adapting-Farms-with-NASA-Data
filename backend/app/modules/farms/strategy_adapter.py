@@ -12,6 +12,7 @@ from app.modules.farms.schemas import Crop, Farm
 
 def strategy_inputs(farm: Farm, catalog: list[Crop]):
     # Local import avoids a cycle: the strategy service discovers this adapter at runtime.
+    from app.modules.water.sources import water_from_farm
     from app.services.strategy_inputs import (
         DEMO_CROPS,
         DEMO_GRAZING,
@@ -84,13 +85,19 @@ def strategy_inputs(farm: Farm, catalog: list[Crop]):
             raw=crop,
         )
     fields = tuple(
-        FieldInfo(str(f.id), f.name, f.area_ha, str(current[f.id].crop_id), f) for f in farm.fields
+        # {} = "this farm has no water right": the water module must not look it up again,
+        # its short-lived farm cache may be older than the fields read here.
+        FieldInfo(str(f.id), f.name, f.area_ha, str(current[f.id].crop_id), f,
+                  water_from_farm(farm, f) or {})
+        for f in farm.fields
     )
     if any(f.crop_id not in crops for f in fields):
         raise ValueError("Для выбранной культуры ещё нет правил расчёта стратегии")
     demo = demo_econ()
     count = sum(h.head_count for h in farm.herds if h.species == "cow" and h.purpose == "milk")
     scale = count / DEMO_HERD["head_count"]
+    hay = next((c.params for c in crops.values() if c.params.is_feed
+                and c.perennial and c.params.price_som_t is not None), None)
     demand = herd_demand_dm_kg(count, DEMO_HERD["dmi_kg_day"], DEMO_GRAZING)
     econ = replace(
         demo,
@@ -101,6 +108,10 @@ def strategy_inputs(farm: Farm, catalog: list[Crop]):
         herd_cost_by_month=tuple(v * scale for v in demo.herd_cost_by_month),
         feed_demand_dm_kg=tuple(float(v) for v in demand),
         feed_opening_stock_dm_kg=float(demand[:5].sum()),
+        # Bought hay costs what the catalog hay sells for; otherwise selling own hay and
+        # buying it back would be a profit out of nothing.
+        feed_price_som_t=hay.price_som_t if hay else demo.feed_price_som_t,
+        feed_dm_share=hay.dm_share if hay else demo.feed_dm_share,
     )
     return FarmInputs(
         farm_id=str(farm.id),

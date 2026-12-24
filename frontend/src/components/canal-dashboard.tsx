@@ -1,15 +1,18 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "@/src/i18n";
 import type { Geometry, Point } from "geojson";
 import DemandChart from "@/src/components/demand-chart";
 import { buildCanalChartData } from "@/src/lib/canal-chart";
+import { request, type DemoRole } from "@/lib/api/base";
+import type { Language } from "@/lib/api/farms";
 
 const CanalMap = dynamic(() => import("@/src/components/canal-map"), { ssr: false });
-const API_ROOT = process.env.NEXT_PUBLIC_API_URL ?? "";
-const API = `${API_ROOT.replace(/\/$/, "")}${API_ROOT.endsWith("/api/v1") ? "" : "/api/v1"}`;
+const SOURCES = ["user_estimate", "measured", "model", "reference", "satellite", "unknown"];
+const SEASONS = [2026, 2027, 2028, 2029, 2030];
 
 type Geo = Geometry | null;
 type Canal = {
@@ -53,6 +56,7 @@ type Demand = {
   coordination_useful?: boolean;
   fairness_satisfied?: boolean;
   message?: string | null;
+  supply_changed?: boolean;
   decades: DemandDecade[];
   crop_demand_head_m3_by_decade?: CropDemandDecade[];
 };
@@ -71,25 +75,11 @@ type Proposal = {
 };
 type Plan = { id: string; status: string; proposals: Proposal[] };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail ?? `Request failed (${response.status})`);
-  }
-  return response.json() as Promise<T>;
-}
-
-function formatM3(value: number | undefined): string {
-  return typeof value === "number" ? `${Math.round(value).toLocaleString()} м³` : "—";
-}
-
 export default function CanalDashboard() {
-  const { t, i18n } = useTranslation();
+  const { t, code, number, language, changeLanguage } = useTranslation();
+  const [role, setRole] = useState<DemoRole>("avp"); // демо-переключатель «Фермер / АВП», раздел 14.1
+  const formatM3 = (value: number | undefined) =>
+    typeof value === "number" ? `${number(value)} ${t("m3")}` : "—";
   const [canals, setCanals] = useState<Canal[]>([]);
   const [canalId, setCanalId] = useState("");
   const [season, setSeason] = useState(2027);
@@ -103,7 +93,7 @@ export default function CanalDashboard() {
   const [notice, setNotice] = useState("");
 
   const loadCanals = useCallback(async () => {
-    const items = await request<Canal[]>("/canals");
+    const items = await request<Canal[]>("/canals", {}, "avp");
     setCanals(items);
     const demoCanal = items.find((item) => item.invite_code === "AGROSHIFT-DEMO");
     setCanalId((current) => current || demoCanal?.id || items[0]?.id || "");
@@ -121,16 +111,23 @@ export default function CanalDashboard() {
     setLoading(true);
     setError("");
     try {
-      const [supplyRows, farmRows, demandResult] = await Promise.all([
-        request<SupplyRow[]>(`/canals/${canalId}/supply?season=${season}`),
-        request<FarmMapRow[]>(`/canals/${canalId}/farms?season=${season}`),
-        request<Demand>(`/canals/${canalId}/demand?season=${season}`),
+      const [supplyRows, farmRows] = await Promise.all([
+        request<SupplyRow[]>(`/canals/${canalId}/supply?season=${season}`, {}, "avp"),
+        request<FarmMapRow[]>(`/canals/${canalId}/farms?season=${season}`, {}, "avp"),
       ]);
       setSupply(supplyRows);
       setFarms(farmRows);
+      // для нового сезона спроса ещё нет, но подачу уже можно вводить
+      setDemand({ decades: [] });
+      setPlan(null);
+      const demandResult = await request<Demand>(
+        `/canals/${canalId}/demand?season=${season}`,
+        {},
+        "avp",
+      );
       setDemand(demandResult);
       if (demandResult.plan_id) {
-        setPlan(await request<Plan>(`/canal-plans/${demandResult.plan_id}`));
+        setPlan(await request<Plan>(`/canal-plans/${demandResult.plan_id}`, {}, "avp"));
       } else {
         setPlan(null);
       }
@@ -164,6 +161,13 @@ export default function CanalDashboard() {
     return Object.entries(totals).sort((left, right) => right[1] - left[1]);
   }, [demand.crop_demand_head_m3_by_decade]);
 
+  // название из базы — только на русском, поэтому сначала словарь, потом база, потом код
+  const cropLabel = (cropCode: string) => {
+    const known = code(cropCode, "crop_");
+    if (known !== cropCode && known !== `crop_${cropCode}`) return known;
+    return farms.find((row) => row.crop_code === cropCode)?.crop_name ?? cropCode;
+  };
+
   const selectedCanal = canals.find((item) => item.id === canalId) ?? null;
 
   async function createDemoCanal() {
@@ -186,7 +190,7 @@ export default function CanalDashboard() {
               [74.48, 42.98], [74.48, 42.78]]]],
           },
         }),
-      });
+      }, "avp");
       setCanals((current) => [...current, canal]);
       setCanalId(canal.id);
       setNotice(t("createDemo"));
@@ -219,7 +223,7 @@ export default function CanalDashboard() {
       const saved = await request<SupplyRow[]>(`/canals/${canalId}/supply`, {
         method: "PUT",
         body: JSON.stringify({ season, decades: rows }),
-      });
+      }, "avp");
       setSupply(saved);
       setNotice(t("saved"));
       await reload();
@@ -252,11 +256,11 @@ export default function CanalDashboard() {
             reliability: row!.reliability,
           })),
         }),
-      });
+      }, "avp");
       const created = await request<Plan>(`/canals/${canalId}/coordinate`, {
         method: "POST",
         body: JSON.stringify({ season }),
-      });
+      }, "avp");
       setPlan(created);
       setNotice(t("planCalculated"));
       await reload();
@@ -274,7 +278,7 @@ export default function CanalDashboard() {
       await request(`/canal-proposals/${proposalId}:respond`, {
         method: "POST",
         body: JSON.stringify({ response }),
-      });
+      }, "farmer");
       await reload();
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : t("failed"));
@@ -318,22 +322,20 @@ export default function CanalDashboard() {
   return (
     <main className="app-shell canal-root">
       <aside className="sidebar">
-        <a className="brand" href="/" aria-label="AgroShift home">
+        <Link className="brand" href="/" aria-label={t("brandHome")}>
           <span className="brand-mark">A</span>
           <span>AgroShift</span>
-        </a>
-        <div className="side-label">WORKSPACE</div>
-        <nav className="workspace-nav" aria-label={t("workspace")}>
-          <a className="nav-item" href="/">
+        </Link>
+        <nav className="workspace-nav" aria-label="AgroShift">
+          <Link className="nav-item" href="/">
             <span className="nav-glyph" aria-hidden="true">←</span>
-            {i18n.language.startsWith("en") ? "Farm dashboard" : "К хозяйству"}
-          </a>
+            {t("backToFarm")}
+          </Link>
         </nav>
         <div className="side-bottom">
           <div className="role-card">
-            <span className="role-avatar">А</span>
-            <span><b>Демо АВП</b><small>Чуйская область</small></span>
-            <span className="online-dot" />
+            <span className="role-avatar">{t(role === "avp" ? "roleAvp" : "roleFarmer").slice(0, 1)}</span>
+            <span><b>{t(role === "avp" ? "demoAvp" : "demoFarmer")}</b><small>{t("region")}</small></span>
           </div>
           <span className="version-label">AGROSHIFT · MVP 0.1</span>
         </div>
@@ -341,24 +343,28 @@ export default function CanalDashboard() {
 
       <section className="main-area" id="top">
         <header className="topbar">
-          <div className="breadcrumbs"><span>AgroShift</span><i>/</i><b>Кабинет АВП</b></div>
+          <div className="breadcrumbs"><span>AgroShift</span><i>/</i><b>{t("navAwp")}</b></div>
           <div className="top-actions">
             <label className="language-control" aria-label={t("language")}>
               <span>◎</span>
-              <select value={i18n.language.startsWith("en") ? "en" : "ru"}
-                onChange={(event) => void i18n.changeLanguage(event.target.value)}>
-                <option value="ru">RU</option><option value="en">EN</option>
+              <select value={language}
+                onChange={(event) => changeLanguage(event.target.value as Language)}>
+                <option value="ru">RU</option><option value="ky">KY</option><option value="en">EN</option>
               </select>
             </label>
-            <button className="icon-button" aria-label="Уведомления">♧<span className="notification-dot" /></button>
-            <span className="user-badge">Ж</span>
+            <div className="role-switch" role="group" aria-label={t("role")}>
+              {(["avp", "farmer"] as const).map((item) => (
+                <button key={item} type="button" aria-pressed={role === item} onClick={() => setRole(item)}>
+                  {t(item === "avp" ? "roleAvp" : "roleFarmer")}
+                </button>
+              ))}
+            </div>
           </div>
         </header>
 
         <div className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow"><span className="eyebrow-dot" /> WATER COORDINATION</div>
               <h1>{t("title")}</h1>
               <p>{t("subtitle")}</p>
             </div>
@@ -372,7 +378,7 @@ export default function CanalDashboard() {
               <label className="select-field year-field">
                 <span>{t("season")}</span>
                 <select value={season} onChange={(event) => setSeason(Number(event.target.value))}>
-                  {[2027].map((year) => <option key={year}>{year}</option>)}
+                  {SEASONS.map((year) => <option key={year}>{year}</option>)}
                 </select>
               </label>
             </div>
@@ -380,12 +386,14 @@ export default function CanalDashboard() {
 
           {error && <div className="notice error-notice" role="alert">{error}</div>}
           {notice && <div className="notice success-notice" role="status">{notice}</div>}
+          {demand.supply_changed && <div className="notice warning-notice" role="status">{t("supplyChanged")}</div>}
+          <p className="role-hint">{t(role === "avp" ? "avpHint" : "farmerHint")}</p>
 
           {!canals.length && !loading ? (
             <section className="empty-state panel">
               <span className="empty-icon">⌁</span>
               <h2>{t("noCanals")}</h2>
-              <p>Создайте канал, затем загрузите хозяйства и график подачи.</p>
+              <p>{t("noCanalsHint")}</p>
               <button className="primary-button" onClick={() => void createDemoCanal()} disabled={busy}>
                 {t("createDemo")}
               </button>
@@ -400,21 +408,21 @@ export default function CanalDashboard() {
                   <span className="metric-foot">{selectedCanal?.name ?? t("unknown")}</span>
                 </article>
                 <article className="metric-card">
-                  <div className="metric-top"><span className="metric-icon amber">⌁</span><span className="metric-context">36 {t("decade").toLowerCase()}</span></div>
+                  <div className="metric-top"><span className="metric-icon amber">⌁</span><span className="metric-context">{t("decadeCount")}</span></div>
                   <span className="metric-label">{t("waterPeak")}</span>
                   <strong>{formatM3(demand.peak_deficit_after_m3 ?? demand.peak_deficit_before_m3)}</strong>
                   <span className="metric-foot">{demand.status === "not_calculated" ? t("noPlan") : t("after")}</span>
                 </article>
                 <article className="metric-card">
-                  <div className="metric-top"><span className="metric-icon blue">↗</span><span className="metric-context">{demand.coordination_gain_percent?.toFixed(1) ?? "0.0"}%</span></div>
+                  <div className="metric-top"><span className="metric-icon blue">↗</span><span className="metric-context">{demand.coordination_gain_percent == null ? "" : `${t("incomeGain")} +${demand.coordination_gain_percent.toFixed(1)}%`}</span></div>
                   <span className="metric-label">{t("waterGain")}</span>
                   <strong>{formatM3((demand.peak_deficit_before_m3 ?? 0) - (demand.peak_deficit_after_m3 ?? 0))}</strong>
                   <span className="metric-foot">{t("before")} → {t("after")}</span>
                 </article>
                 <article className="metric-card trust-card">
                   <div className="metric-top"><span className="metric-icon violet">◌</span><span className="metric-context">{t("status")}</span></div>
-                  <span className="metric-label">{t("planStatus") || "План канала"}</span>
-                  <strong className="status-strong">{demand.plan_status ? t(demand.plan_status) : t("unknown")}</strong>
+                  <span className="metric-label">{t("planStatus")}</span>
+                  <strong className="status-strong">{demand.plan_status ? code(demand.plan_status) : t("unknown")}</strong>
                   <span className="metric-foot">{t("sources")}</span>
                 </article>
               </div>
@@ -422,8 +430,8 @@ export default function CanalDashboard() {
               <div className="content-grid">
                 <section className="panel chart-panel">
                   <div className="panel-heading">
-                    <div><h2>{t("demandChart")}</h2><p>м³ на голове канала · 36 декад</p></div>
-                    <span className="quiet-pill">{selectedCanal ? `${Math.round(selectedCanal.conveyance_efficiency * 100)}% КПД` : "—"}</span>
+                    <div><h2>{t("demandChart")}</h2><p>{t("chartHint")}</p></div>
+                    <span className="quiet-pill">{selectedCanal ? `${Math.round(selectedCanal.conveyance_efficiency * 100)}% ${t("efficiency")}` : "—"}</span>
                   </div>
                   {demand.message && (
                     <div className={`inline-note ${demand.fairness_satisfied === false ? "warning-note" : ""}`}>
@@ -436,8 +444,8 @@ export default function CanalDashboard() {
 
                 <section className="panel map-panel">
                   <div className="panel-heading">
-                    <div><h2>{t("farmsMap")}</h2><p>{farms.length} {t("farms").toLowerCase()}</p></div>
-                    <button className="quiet-icon" onClick={() => void reload()} aria-label="Обновить">↻</button>
+                    <div><h2>{t("farmsMap")}</h2><p>{t("farmsOnMap")} {farms.length}</p></div>
+                    <button className="quiet-icon" onClick={() => void reload()} aria-label={t("refresh")}>↻</button>
                   </div>
                   <CanalMap canal={selectedCanal} farms={farms} />
                   <div className="map-foot"><span><i className="map-dot farm-dot" /> {t("farms")}</span><span><i className="map-dot canal-dot" /> {t("canal")}</span><b>{selectedCanal?.invite_code ?? ""}</b></div>
@@ -447,23 +455,23 @@ export default function CanalDashboard() {
               <div className="lower-grid">
                 <section className="panel supply-panel">
                   <div className="panel-heading">
-                    <div><h2>{t("supply")}</h2><p>Объём на голове канала · источник и надёжность</p></div>
-                    <button className="primary-button small-button" onClick={() => void saveSupply()} disabled={busy || !canalId}>
+                    <div><h2>{t("supply")}</h2><p>{t("supplyHint")}</p></div>
+                    <button className="primary-button small-button" onClick={() => void saveSupply()} disabled={busy || !canalId || role !== "avp"}>
                       {busy ? t("loading") : t("saveSupply")}
                     </button>
                   </div>
                   <div className="supply-table-wrap">
                     <table className="supply-table">
-                      <thead><tr><th>{t("decade")}</th><th>{t("amount")}</th><th>{t("reliability")}</th><th>Источник</th></tr></thead>
+                      <thead><tr><th>{t("decade")}</th><th>{t("amount")}</th><th>{t("reliability")}</th><th>{t("source")}</th></tr></thead>
                       <tbody>
                         {Array.from({ length: 36 }, (_, index) => {
                           const decade = index + 1;
                           const row = supplyByDecade.get(decade);
                           return <tr key={decade}>
                             <td><span className="decade-index">{String(decade).padStart(2, "0")}</span><span className="decade-period">{Math.floor(index / 3) + 1} / {index % 3 + 1}</span></td>
-                            <td><input aria-label={`${t("amount")} ${decade}`} type="number" min="0" step="100" value={row?.volume_m3 ?? ""} placeholder="—" onChange={(event) => updateSupply(decade, event.target.value === "" ? null : Math.max(0, Number(event.target.value)))} /></td>
-                            <td><input className="reliability-input" aria-label={`${t("reliability")} ${decade}`} type="number" min="0" max="1" step="0.05" value={row?.reliability ?? 0.8} onChange={(event) => updateSupplyMeta(decade, { reliability: Math.max(0, Math.min(1, Number(event.target.value))) })} /></td>
-                            <td><select className="source-select" aria-label={`Источник ${decade}`} value={row?.source_type ?? "user_estimate"} onChange={(event) => updateSupplyMeta(decade, { source_type: event.target.value })}><option value="user_estimate">оценка</option><option value="measured">измерено</option><option value="model">модель</option><option value="reference">справочник</option><option value="satellite">спутник</option><option value="unknown">неизвестно</option></select></td>
+                            <td><input disabled={role !== "avp"} aria-label={`${t("amount")} ${decade}`} type="number" min="0" step="100" value={row?.volume_m3 ?? ""} placeholder="—" onChange={(event) => updateSupply(decade, event.target.value === "" ? null : Math.max(0, Number(event.target.value)))} /></td>
+                            <td><input className="reliability-input" disabled={role !== "avp"} aria-label={`${t("reliability")} ${decade}`} type="number" min="0" max="1" step="0.05" value={row?.reliability ?? 0.8} onChange={(event) => updateSupplyMeta(decade, { reliability: Math.max(0, Math.min(1, Number(event.target.value))) })} /></td>
+                            <td><select className="source-select" disabled={role !== "avp"} aria-label={`${t("source")} ${decade}`} value={row?.source_type ?? "user_estimate"} onChange={(event) => updateSupplyMeta(decade, { source_type: event.target.value })}>{SOURCES.map((item) => <option key={item} value={item}>{code(item, "src_")}</option>)}</select></td>
                           </tr>;
                         })}
                       </tbody>
@@ -473,15 +481,15 @@ export default function CanalDashboard() {
 
                 <section className="panel side-stack">
                   <div className="panel-heading">
-                    <div><h2>Спрос по культурам</h2><p>Суммарно за сезон, брутто</p></div>
-                    <span className="quiet-pill">{cropTotals.length} культур</span>
+                    <div><h2>{t("cropDemand")}</h2><p>{t("cropDemandHint")}</p></div>
+                    <span className="quiet-pill">{cropTotals.length} {t("crops")}</span>
                   </div>
                   {cropTotals.length ? (
                     <div className="crop-list">
-                      {cropTotals.map(([code, amount], index) => (
-                        <div className="crop-row" key={code}>
-                          <span className={`crop-badge crop-${index % 4}`}>{code.slice(0, 2).toUpperCase()}</span>
-                          <span className="crop-name">{code}</span>
+                      {cropTotals.map(([cropCode, amount], index) => (
+                        <div className="crop-row" key={cropCode}>
+                          <span className={`crop-badge crop-${index % 4}`}>{cropLabel(cropCode).slice(0, 2).toUpperCase()}</span>
+                          <span className="crop-name">{cropLabel(cropCode)}</span>
                           <strong>{formatM3(amount)}</strong>
                         </div>
                       ))}
@@ -489,8 +497,8 @@ export default function CanalDashboard() {
                   ) : <div className="small-empty">{t("noPlan")}</div>}
                   <div className="coordination-callout">
                     <div className="callout-symbol">✳</div>
-                    <div><b>План координации</b><p>{t("noHydrology")}</p></div>
-                    <button className="primary-button small-button" onClick={() => void coordinatePlan()} disabled={busy || !canalId}>
+                    <div><b>{t("coordination")}</b><p>{t("noHydrology")}</p></div>
+                    <button className="primary-button small-button" onClick={() => void coordinatePlan()} disabled={busy || !canalId || role !== "avp"}>
                       {busy ? t("loading") : t("calculatePlan")}
                     </button>
                   </div>
@@ -499,20 +507,20 @@ export default function CanalDashboard() {
 
               <section className="panel proposals-panel">
                 <div className="panel-heading">
-                  <div><h2>{t("proposals")}</h2><p>Индивидуальные изменения и подача воды без финансовых данных других хозяйств</p></div>
-                  <span className="quiet-pill">{plan?.proposals.length ?? 0} предложений</span>
+                  <div><h2>{t("proposals")}</h2><p>{t("proposalsHint")}</p></div>
+                  <span className="quiet-pill">{plan?.proposals.length ?? 0} {t("proposalCount")}</span>
                 </div>
                 {plan?.proposals.length ? (
                   <div className="proposal-table-wrap">
                     <table className="proposal-table">
-                      <thead><tr><th>Хозяйство</th><th>{t("change")}</th><th>{t("waterChange")}</th><th>{t("status")}</th></tr></thead>
+                      <thead><tr><th>{t("farm")}</th><th>{t("change")}</th><th>{t("waterChange")}</th><th>{t("status")}</th></tr></thead>
                       <tbody>{plan.proposals.map((proposal) => <tr key={proposal.id}>
                         <td><span className="farm-avatar">{proposal.change.farm_name.slice(0, 1)}</span><b>{proposal.change.farm_name}</b></td>
-                        <td>{proposal.change.shift_days ? `${t("shift")} ${proposal.change.shift_days > 0 ? "+" : ""}${proposal.change.shift_days} дн.` : t("noShift")}</td>
-                        <td className={proposal.water_delta_m3 >= 0 ? "positive-value" : "negative-value"}>{proposal.water_delta_m3 >= 0 ? "+" : ""}{Math.round(proposal.water_delta_m3).toLocaleString()} м³</td>
+                        <td>{proposal.change.shift_days ? `${t("shift")} ${proposal.change.shift_days > 0 ? "+" : ""}${proposal.change.shift_days} ${t("days")}` : t("noShift")}</td>
+                        <td className={proposal.water_delta_m3 >= 0 ? "positive-value" : "negative-value"}>{proposal.water_delta_m3 >= 0 ? "+" : ""}{number(proposal.water_delta_m3)} {t("m3")}</td>
                         <td>
-                          <span className={`status-chip ${proposal.response}`}>{t(proposal.response) || proposal.response}</span>
-                          {proposal.response === "pending" && (
+                          <span className={`status-chip ${proposal.response}`}>{code(proposal.response)}</span>
+                          {role === "farmer" && proposal.response === "pending" && (
                             <div className="proposal-actions">
                               <button type="button" disabled={busy} onClick={() => void respondToProposal(proposal.id, "agree")}>{t("agreeAction")}</button>
                               <button type="button" disabled={busy} onClick={() => void respondToProposal(proposal.id, "reject")}>{t("rejectAction")}</button>
@@ -524,7 +532,7 @@ export default function CanalDashboard() {
                   </div>
                 ) : <div className="small-empty">{t("noPlan")}</div>}
               </section>
-              <footer className="page-footer"><span>AgroShift · NASA Space Apps Challenge</span><span>Данные канала · сезон {season}</span></footer>
+              <footer className="page-footer"><span>AgroShift · NASA Space Apps Challenge</span><span>{t("footer")} · {t("season")} {season}</span></footer>
             </>
           )}
         </div>
