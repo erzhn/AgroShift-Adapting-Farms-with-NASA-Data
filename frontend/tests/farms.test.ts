@@ -53,23 +53,28 @@ test("a partial crop calendar never fabricates a growing phase", () => {
   assert.equal(stageFor({ ...season, harvest_date: null }, 7, 2027), "unknown");
 });
 test("water stress keeps July/August scope and feed stress is feed-only", () => {
-  const water = scenarioForStrategy(preset)!;
+  const water = scenarioForStrategy(preset);
   assert.deepEqual(water.water_months, [7, 8]);
   assert.equal(water.water_supply_factor, 0.8);
   const feed = scenarioForStrategy({
     ...preset,
     price_factors: { feed: 1.4 },
     water_supply_months: null,
-  })!;
+  });
   assert.equal(feed.feed_price_factor, 1.4);
   assert.deepEqual(feed.price_factors, {});
   assert.deepEqual(feed.water_months, []);
 });
-test("historical conditions cannot silently become an estimated year", () => {
-  assert.equal(
-    scenarioForStrategy({ ...preset, climate_params: { year: 2023, percentile: null } }),
-    null,
-  );
+test("a historical preset asks for that year's weather, not for a multiplier", () => {
+  const like2023 = scenarioForStrategy({
+    ...preset,
+    water_supply_factor: 1,
+    climate_params: { year: 2023, percentile: null },
+  });
+  assert.equal(like2023.climate_year, 2023);
+  assert.equal(like2023.temp_delta_c, 0);
+  assert.equal(like2023.precip_factor, 1);
+  assert.equal(scenarioForStrategy(preset).climate_year, null);
   assert.deepEqual(scenarioForStrategy(null), {});
 });
 test("strategy preview leaves the original crop and dates intact", () => {

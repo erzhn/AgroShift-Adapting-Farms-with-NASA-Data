@@ -3,6 +3,8 @@
 // Верхнее меню экранов модуля воды: возврат на главную и соседние разделы.
 // Общая оболочка сайта живёт на главной (сайдбар); здесь — те же переходы строкой.
 
+import Link from "next/link";
+
 import { type Lang, strings } from "./strings";
 import css from "./water.module.css";
 
@@ -19,8 +21,8 @@ export default function WaterNav({ lang, current, farmId }: Props) {
     : `/strategies${q}`;
   return (
     <nav className={css.nav} aria-label={t.navLabel}>
-      <a className={css.navBrand} href="/">AgroShift</a>
-      <a className={css.navLink} href="/">{t.navHome}</a>
+      <Link className={css.navBrand} href="/">AgroShift</Link>
+      <Link className={css.navLink} href="/">{t.navHome}</Link>
       <a className={css.navLink} href={strategies}>{t.navStrategies}</a>
       <a className={css.navLink} href="/canal">{t.navCanal}</a>
       <a className={css.navLink} href={`/nasa${q}`}

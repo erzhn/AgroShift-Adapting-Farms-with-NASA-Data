@@ -35,3 +35,11 @@ test("canal chart falls back to the saved supply schedule for missing demand sup
   assert.equal(result[6].demand_head_after_m3, 80);
   assert.equal(result[5].supply_head_m3, null);
 });
+
+test("edited supply is drawn instead of the supply the plan was calculated with", () => {
+  const demand = [
+    { decade: 3, supply_head_m3: 100, demand_head_before_m3: 90, demand_head_after_m3: 80 },
+  ];
+  assert.equal(buildCanalChartData(demand, [{ decade: 3, volume_m3: 40 }])[2].supply_head_m3, 40);
+  assert.equal(buildCanalChartData(demand, [{ decade: 3, volume_m3: null }])[2].supply_head_m3, null);
+});

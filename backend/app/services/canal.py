@@ -20,6 +20,7 @@ from app.models.farm import CropSeason, Farm, Field
 from app.models.water import Canal, CanalPlan, CanalProposal, SupplySchedule, WaterRight
 from app.modules.water import service as water_service
 from app.modules.water.inputs import CropInput
+from app.modules.water.service import DEFAULT_TURN_INTERVAL_DAYS
 from app.schemas.canal import (
     CanalCreate,
     CanalFarmMapItem,
@@ -32,6 +33,9 @@ from app.schemas.canal import (
     SupplyRead,
     SupplyScheduleInput,
 )
+
+# Far above any crop's seasonal need, so the turn never limits the potential yield
+AMPLE_WATER_M3_HA = 1_000_000.0
 
 
 def _line_wkt(geometry: dict) -> str:
@@ -53,11 +57,12 @@ def _polygon_wkt(geometry: dict) -> str:
     return "MULTIPOLYGON (" + ", ".join(polygon_text) + ")"
 
 
-def _canal_read(db: Session, canal: Canal) -> CanalRead:
-    geometry, catchment = db.execute(
-        select(func.ST_AsGeoJSON(Canal.geometry), func.ST_AsGeoJSON(Canal.snow_catchment_geometry))
-        .where(Canal.id == canal.id)
-    ).one()
+_CANAL_WITH_GEOJSON = select(
+    Canal, func.ST_AsGeoJSON(Canal.geometry), func.ST_AsGeoJSON(Canal.snow_catchment_geometry)
+)
+
+
+def _canal_read(canal: Canal, geometry: str | None, catchment: str | None) -> CanalRead:
     return CanalRead(
         id=canal.id,
         name=canal.name,
@@ -70,7 +75,7 @@ def _canal_read(db: Session, canal: Canal) -> CanalRead:
 
 
 def list_canals(db: Session) -> list[CanalRead]:
-    return [_canal_read(db, canal) for canal in db.scalars(select(Canal).order_by(Canal.name))]
+    return [_canal_read(*row) for row in db.execute(_CANAL_WITH_GEOJSON.order_by(Canal.name))]
 
 
 def get_canal(db: Session, canal_id: UUID) -> Canal:
@@ -93,8 +98,7 @@ def create_canal(db: Session, data: CanalCreate) -> CanalRead:
     )
     db.add(canal)
     db.commit()
-    db.refresh(canal)
-    return _canal_read(db, canal)
+    return _canal_read(*db.execute(_CANAL_WITH_GEOJSON.where(Canal.id == canal.id)).one())
 
 
 def list_supply(db: Session, canal_id: UUID, season: int) -> list[SupplyRead]:
@@ -191,7 +195,7 @@ def _water_right_m3(right: WaterRight) -> float:
     raise ProblemError(
         422,
         "Missing water right",
-        f"Farm {right.farm_id} has no volume or flow-based water right for this season",
+        f"У хозяйства {right.farm_id} не указан лимит воды на сезон: нужен объём или часы и расход",
     )
 
 
@@ -229,12 +233,12 @@ def _simulate_canal_farms(
         raise ProblemError(
             422,
             "No consenting farms",
-            "No farms with a main crop and consent to canal planning are available",
+            "Нет хозяйств с культурой на этот сезон и согласием на план канала",
         )
 
     weather_years = water_service.history_years()
     if not weather_years:
-        raise ProblemError(503, "No climate snapshots", "NASA POWER history is unavailable")
+        raise ProblemError(503, "No climate snapshots", "Нет снимков климата NASA POWER")
     weather_year = max(weather_years)
 
     farm_ids = {farm.id for _, farm, *_ in rows}
@@ -253,13 +257,8 @@ def _simulate_canal_farms(
         raise ProblemError(
             422,
             "Missing water rights",
-            "No seasonal water right for: " + ", ".join(missing),
+            "Нет права на воду в этом сезоне у хозяйств: " + ", ".join(missing),
         )
-
-    irrigated_area: dict[UUID, float] = {}
-    for field, farm, *_ in rows:
-        if getattr(field.irrigation_method, "value", field.irrigation_method) != "none":
-            irrigated_area[farm.id] = irrigated_area.get(farm.id, 0.0) + field.area_ha
 
     variants = {variant.id: variant for _, _, _, _, variant in rows}
     prices = db.scalars(
@@ -305,17 +304,16 @@ def _simulate_canal_farms(
                 raise ProblemError(
                     422,
                     "Invalid sowing shift",
-                    "Shift moves sowing outside the crop season",
+                    "Сдвиг выводит сев за пределы сезона",
                 )
             representative_sowing = representative_sowing or base_date
+            # Potential income: enough water at the farm intake. The shortage is subtracted
+            # once, by coordinate_canal, from what the canal actually delivers. Simulating
+            # with the farm's own limit here would charge the same missing water twice.
             water = {
-                "turn_interval_days": right.turn_interval_days,
-                "turn_hours": right.turn_hours,
-                "flow_l_s": right.flow_l_s,
-                "limit_m3": right.limit_m3,
-                "limit_hours": right.limit_hours,
-                "failure_months": right.failure_months or (),
-                "share": field.area_ha / irrigated_area.get(farm.id, field.area_ha),
+                "turn_interval_days": right.turn_interval_days or DEFAULT_TURN_INTERVAL_DAYS,
+                "limit_m3": AMPLE_WATER_M3_HA * field.area_ha,
+                "share": 1.0,
                 "season_start": (4, 1),
                 "season_end": (9, 30),
                 "conveyance_efficiency": canal.conveyance_efficiency,
@@ -345,7 +343,7 @@ def _simulate_canal_farms(
                     raise ProblemError(
                         422,
                         "Missing crop price",
-                        f"No Chuy price (som/t) is recorded for crop {crop.code}",
+                        f"Нет цены (сом/т) по Чуйской области для культуры «{crop.name_ru}»",
                     )
                 continue
             yield_t_ha = result.yield_t_ha
@@ -407,13 +405,13 @@ def _simulate_canal_farms(
             )
         )
     if not simulations:
-        raise ProblemError(422, "No farm simulations", "No eligible fields could be simulated")
+        raise ProblemError(422, "No farm simulations", "Ни одно поле канала не удалось рассчитать")
     return simulations, model_version or "unknown", sorted(all_snapshots)
 
 
 def _coordinate_input(db: Session, canal: Canal, data: CoordinatePlanInput):
     if data.simulations is None:
-        raise ProblemError(422, "Missing simulations", "Canal simulations were not generated")
+        raise ProblemError(422, "Missing simulations", "Расчёт спроса хозяйств не выполнен")
     supply_rows = list(
         db.scalars(
             select(SupplySchedule)
@@ -423,10 +421,11 @@ def _coordinate_input(db: Session, canal: Canal, data: CoordinatePlanInput):
     )
     if len(supply_rows) != 36 or {row.decade_index for row in supply_rows} != set(range(36)):
         raise ProblemError(422, "Incomplete supply schedule",
-                           "Enter available supply for all 36 decades before coordination")
+                           "Перед расчётом плана введите подачу на все 36 декад")
     simulated_farm_ids = {simulation.farm_id for simulation in data.simulations}
     if len(simulated_farm_ids) != len(data.simulations):
-        raise ProblemError(422, "Duplicate farms", "A farm can be included only once")
+        raise ProblemError(422, "Duplicate farms",
+                           "Хозяйство можно включить в план только один раз")
     right_rows = list(db.scalars(
         select(WaterRight)
         .join(Farm, Farm.id == WaterRight.farm_id)
@@ -439,7 +438,7 @@ def _coordinate_input(db: Session, canal: Canal, data: CoordinatePlanInput):
     rights = {right.farm_id: right for right in right_rows}
     if len(rights) != len(right_rows):
         raise ProblemError(409, "Duplicate water rights",
-                           "A farm has more than one water right for this canal and season")
+                           "У хозяйства несколько прав на воду этого канала в одном сезоне")
     farm_names = {
         farm.id: farm.name
         for farm in db.scalars(select(Farm).where(Farm.id.in_(simulated_farm_ids)))
@@ -449,21 +448,21 @@ def _coordinate_input(db: Session, canal: Canal, data: CoordinatePlanInput):
         unmodeled = sorted(str(farm_id) for farm_id in set(rights) - simulated_farm_ids)
         details = []
         if missing:
-            details.append("No water right is registered for: " + ", ".join(missing))
+            details.append("Нет права на воду у хозяйств: " + ", ".join(missing))
         if unmodeled:
             details.append(
-                "Missing simulation for farms with water rights: " + ", ".join(unmodeled)
+                "Нет расчёта для хозяйств с правом на воду: " + ", ".join(unmodeled)
             )
         raise ProblemError(422, "Incomplete farm simulations", "; ".join(details))
     if set(farm_names) != simulated_farm_ids:
         raise ProblemError(
-            422, "Unknown farm", "A simulation references a farm that does not exist"
+            422, "Unknown farm", "В расчёте указано несуществующее хозяйство"
         )
 
     efficiency = canal.conveyance_efficiency
     if not 0 < efficiency <= 1:
         raise ProblemError(
-            422, "Invalid conveyance efficiency", "Canal efficiency must be positive"
+            422, "Invalid conveyance efficiency", "КПД канала должен быть больше 0 и не больше 1"
         )
     farm_demands: list[FarmDemand] = []
     for simulation in data.simulations:
@@ -728,22 +727,59 @@ def get_latest_demand(db: Session, canal_id: UUID, season: int) -> dict:
         "season": season,
         "plan_id": str(plan.id),
         "plan_status": plan.status.value,
-        **plan.summary,
+        **_with_current_supply(plan.summary, list_supply(db, canal_id, season)),
+    }
+
+
+def _with_current_supply(summary: dict, supply: list[SupplyRead]) -> dict:
+    """The plan keeps the demand; supply may have been edited after it was calculated."""
+    current = {row.decade: row.volume_m3 for row in supply}
+    decades = []
+    changed = False
+    for item in summary["decades"]:
+        volume = current.get(item["decade"], 0.0)
+        if abs(volume - item["supply_head_m3"]) <= 1e-6:
+            decades.append(item)
+            continue
+        changed = True
+        decades.append({
+            **item,
+            "supply_head_m3": volume,
+            "deficit_before_m3": max(0.0, item["demand_head_before_m3"] - volume),
+            "deficit_after_m3": max(0.0, item["demand_head_after_m3"] - volume),
+        })
+    if not changed:
+        return {**summary, "supply_changed": False}
+    return {
+        **summary,
+        "decades": decades,
+        "peak_deficit_before_m3": max(item["deficit_before_m3"] for item in decades),
+        "peak_deficit_after_m3": max(item["deficit_after_m3"] for item in decades),
+        # proposals were calculated for the old supply: the screen asks to coordinate again
+        "supply_changed": True,
     }
 
 
 def respond_to_proposal(db: Session, proposal_id: UUID, response: ProposalResponse,
                         counter_note: str | None) -> dict:
-    proposal = db.get(CanalProposal, proposal_id)
-    if proposal is None:
+    plan_id = db.scalar(
+        select(CanalProposal.canal_plan_id).where(CanalProposal.id == proposal_id)
+    )
+    if plan_id is None:
         raise NotFoundError("Canal proposal", proposal_id)
+    # Lock the plan first: two farms answering at once must see each other's response,
+    # otherwise a plan everybody agreed to would stay "proposed".
+    plan = db.scalar(select(CanalPlan).where(CanalPlan.id == plan_id).with_for_update())
+    proposal = db.get(CanalProposal, proposal_id, populate_existing=True)
     if proposal.response != ProposalResponse.PENDING:
-        raise ProblemError(409, "Proposal already answered", "A response was already recorded")
+        raise ProblemError(409, "Proposal already answered", "Ответ на это предложение уже записан")
     proposal.response = response
     proposal.counter_note = counter_note.strip() if counter_note else None
     proposal.responded_at = datetime.now(UTC)
-    plan = db.get(CanalPlan, proposal.canal_plan_id)
-    responses = [item.response for item in plan.proposals]
+    db.flush()
+    responses = list(
+        db.scalars(select(CanalProposal.response).where(CanalProposal.canal_plan_id == plan.id))
+    )
     if response == ProposalResponse.REJECT or ProposalResponse.REJECT in responses:
         plan.status = CanalPlanStatus.REJECTED
     elif all(item == ProposalResponse.AGREE for item in responses):

@@ -17,6 +17,20 @@ def test_enumeration_is_capped_and_starts_with_current_plan():
     assert len(schemes) == 500 and truncated
 
 
+def test_truncated_enumeration_covers_every_field():
+    # 8 полей по 5 вариантов = 390 625 схем: в 500 должны попасть замены на каждом поле
+    options = [[f"{field}{option}" for option in range(5)] for field in "abcdefgh"]
+    schemes, truncated = enumerate_schemes(options)
+    assert truncated and len(schemes) == len(set(schemes)) == 500
+    assert schemes[0] == tuple(o[0] for o in options)
+    for i, field_options in enumerate(options):
+        assert {scheme[i] for scheme in schemes} == set(field_options)
+    # все схемы с одной заменой на месте
+    singles = [s for s in schemes if sum(x != o[0] for x, o in zip(s, options, strict=True)) == 1]
+    assert len(singles) == 8 * 4
+    assert enumerate_schemes(options) == (schemes, True)
+
+
 def test_selection_by_goal():
     #                     user   доходная  устойчивая  водная   рискованная
     mean = np.array([100.0, 150.0, 120.0, 130.0, 300.0])

@@ -92,7 +92,9 @@ interface Props {
 export default function EChart({ build, deps, height, ariaLabel, onSelectIndex }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const selectRef = useRef(onSelectIndex);
-  selectRef.current = onSelectIndex;
+  useEffect(() => {
+    selectRef.current = onSelectIndex;
+  });
 
   useEffect(() => {
     const el = ref.current;

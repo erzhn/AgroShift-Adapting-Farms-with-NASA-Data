@@ -74,7 +74,7 @@ def _get_farm(farm_id: Any) -> Any | None:
     return farm
 
 
-def _water_from_farm(farm: Any, field: Any) -> dict | None:
+def water_from_farm(farm: Any, field: Any) -> dict | None:
     """Очередь полива поля из водных прав хозяйства (WaterRight).
 
     Очередь выдаётся хозяйству целиком; поле получает долю по площади среди поливных
@@ -115,7 +115,7 @@ def farm_water_for(field: Any) -> dict | None:
     if farm_id is None:
         return None
     farm = _get_farm(farm_id)
-    return None if farm is None else _water_from_farm(farm, field)
+    return None if farm is None else water_from_farm(farm, field)
 
 
 def _farm_id_of_field(field_id: str) -> str | None:
@@ -171,7 +171,7 @@ def _from_farms(field_id: str) -> FieldContext | None:
         )
     sowing = _month_day(pick(season, "sowing_date"), (4, 1) if crop.is_perennial else (5, 1))
     return FieldContext(field, crop, sowing, farm_id, pick(farm, "name"), "farms",
-                        _water_from_farm(farm, field))
+                        water_from_farm(farm, field))
 
 
 def _from_demo(field_id: str) -> FieldContext:

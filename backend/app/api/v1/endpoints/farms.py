@@ -1,27 +1,35 @@
 """Farm CRUD is owned by modules.farms; remaining full-product assets are separate."""
 
+from uuid import UUID
+
 from app.core.errors import NotImplementedYetError
-from app.modules.farms.router import router
+from app.modules.farms import schemas, service
+from app.modules.farms.router import DB, router
 
 
-@router.get("/farms/{farm_id}/orchards", summary="Сады")
-def farms_7() -> None:
-    raise NotImplementedYetError("Сады", "7.1")
+@router.get("/farms/{farm_id}/orchards", summary="Сады", response_model=list[schemas.Orchard])
+def list_orchards(farm_id: UUID, db: DB):
+    return service.get_farm(farm_id, session=db).orchards
 
 
-@router.get("/farms/{farm_id}/herds", summary="Животные")
-def farms_8() -> None:
-    raise NotImplementedYetError("Животные", "7.1")
+@router.get("/farms/{farm_id}/herds", summary="Животные", response_model=list[schemas.Herd])
+def list_herds(farm_id: UUID, db: DB):
+    return service.get_farm(farm_id, session=db).herds
 
 
-@router.get("/farms/{farm_id}/equipment", summary="Техника")
-def farms_9() -> None:
-    raise NotImplementedYetError("Техника", "7.1")
+@router.get(
+    "/farms/{farm_id}/equipment", summary="Техника", response_model=list[schemas.Equipment]
+)
+def list_equipment(farm_id: UUID, db: DB):
+    return service.list_equipment(farm_id, session=db)
 
 
-@router.get("/farms/{farm_id}/obligations", summary="Обязательства")
-def farms_10() -> None:
-    raise NotImplementedYetError("Обязательства", "7.1")
+@router.get(
+    "/farms/{farm_id}/obligations", summary="Обязательства",
+    response_model=list[schemas.Obligation],
+)
+def list_obligations(farm_id: UUID, db: DB):
+    return service.list_obligations(farm_id, session=db)
 
 
 @router.post("/farms/{farm_id}/events", summary="Факт: полив, расход, уборка, продажа")

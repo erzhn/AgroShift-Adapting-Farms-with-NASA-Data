@@ -20,7 +20,7 @@ export default function DemandChart({
 }) {
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<echarts.ECharts | null>(null);
-  const { t } = useTranslation();
+  const { t, number } = useTranslation();
 
   useEffect(() => {
     if (!element.current) return;
@@ -40,10 +40,10 @@ export default function DemandChart({
     if (!instance) return;
     instance.setOption({
       animationDuration: 350,
-      grid: { left: 54, right: 20, top: 24, bottom: 42 },
+      grid: { left: 58, right: 20, top: 32, bottom: 78 },
       tooltip: {
         trigger: "axis",
-        valueFormatter: (value: number | string) => `${Math.round(Number(value)).toLocaleString()} m³`,
+        valueFormatter: (value: number | string) => `${number(Number(value))} ${t("m3")}`,
       },
       legend: { bottom: 0, icon: "circle", itemWidth: 8, itemHeight: 8, textStyle: { color: "#718078" } },
       xAxis: {
@@ -55,9 +55,9 @@ export default function DemandChart({
       },
       yAxis: {
         type: "value",
-        name: "m³",
+        name: t("m3"),
         nameTextStyle: { color: "#8c9890", padding: [0, 0, 6, 0] },
-        axisLabel: { color: "#829088", fontSize: 10 },
+        axisLabel: { color: "#829088", fontSize: 10, formatter: (value: number) => number(value) },
         splitLine: { lineStyle: { color: "#eef0eb" } },
       },
       series: [
@@ -67,6 +67,7 @@ export default function DemandChart({
           data: data.map((item) => item.supply_head_m3),
           smooth: 0.25,
           symbol: "none",
+          itemStyle: { color: "#3976b8" }, // цвет легенды и подсказки
           lineStyle: { color: "#3976b8", width: 2 },
           areaStyle: { color: "rgba(57,118,184,0.08)" },
         },
@@ -76,6 +77,7 @@ export default function DemandChart({
           data: data.map((item) => item.demand_head_before_m3),
           smooth: 0.25,
           symbol: "none",
+          itemStyle: { color: "#d98649" },
           lineStyle: { color: "#d98649", width: 2, type: "dashed" },
         },
         {
@@ -84,6 +86,7 @@ export default function DemandChart({
           data: data.map((item) => item.demand_head_after_m3),
           smooth: 0.25,
           symbol: "none",
+          itemStyle: { color: "#159b85" },
           lineStyle: { color: "#159b85", width: 3 },
           areaStyle: { color: "rgba(21,155,133,0.10)" },
         },
@@ -92,7 +95,7 @@ export default function DemandChart({
         ? [{ type: "text", left: "center", top: "middle", style: { text: t("loading"), fill: "#829088" } }]
         : [],
     });
-  }, [data, loading, t]);
+  }, [data, loading, t, number]);
 
   return <div className="chart-canvas" ref={element} role="img" aria-label={t("demandChart")} />;
 }

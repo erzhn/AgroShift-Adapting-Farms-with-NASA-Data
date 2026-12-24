@@ -1,27 +1,37 @@
-"""runs — заглушки по разделу 11.2 ТЗ. Реализация -> app/services + agroshift_core."""
+"""Прогоны: деньги, корма, стресс-тест, точки поломки. Реализация — app/services/strategies.py."""
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, status
 
-from app.core.errors import NotImplementedYetError
+from app.api.deps import require
+from app.core.permissions import Obj
 from app.schemas.strategies import (
     BreakpointsResponse,
     CashflowResponse,
+    FeedResponse,
+    RunRequest,
+    RunSummary,
+    StrategyOut,
     StressRequest,
     StressResponse,
 )
 from app.services import strategies as service
 
-router = APIRouter(tags=["runs"])
+# Во всех ответах есть деньги хозяйства, поэтому право — FARM_FINANCE, а не STRATEGIES
+router = APIRouter(tags=["runs"], dependencies=[Depends(require(Obj.FARM_FINANCE, "R"))])
 
 
-@router.post("/runs", summary="Прогон стратегии через сценарий")
-def runs_1() -> None:
-    raise NotImplementedYetError("Прогон стратегии через сценарий", "М10")
+@router.post(
+    "/runs", summary="Прогон стратегии через сценарий", response_model=StrategyOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_run(req: RunRequest) -> StrategyOut:
+    """Та же схема посевов в других условиях; исходный прогон остаётся прежним."""
+    return service.run_scenario(req)
 
 
-@router.get("/runs/{run_id}/metrics", summary="Метрики P10/P50/P90")
-def runs_2() -> None:
-    raise NotImplementedYetError("Метрики P10/P50/P90", "М10")
+@router.get("/runs/{run_id}/metrics", summary="Метрики P10/P50/P90", response_model=RunSummary)
+def get_metrics(run_id: str) -> RunSummary:
+    return service.get_run_summary(run_id)
 
 
 @router.get(
@@ -34,9 +44,10 @@ def get_cashflow(run_id: str) -> CashflowResponse:
     return service.get_cashflow(run_id)
 
 
-@router.get("/runs/{run_id}/feed", summary="Кормовой баланс")
-def runs_4() -> None:
-    raise NotImplementedYetError("Кормовой баланс", "М8")
+@router.get("/runs/{run_id}/feed", summary="Кормовой баланс", response_model=FeedResponse)
+def get_feed(run_id: str) -> FeedResponse:
+    """Потребность, запас, покупка и продажа корма по месяцам, т сухого вещества (М8)."""
+    return service.get_feed(run_id)
 
 
 @router.post(

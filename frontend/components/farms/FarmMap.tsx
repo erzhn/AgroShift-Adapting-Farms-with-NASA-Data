@@ -27,7 +27,6 @@ export default function FarmMap({
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const select = useRef(onSelect);
-  select.current = onSelect;
   const markers = useRef<maplibregl.Marker[]>([]);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -68,7 +67,11 @@ export default function FarmMap({
     if (!bounds.isEmpty()) current.fitBounds(bounds, { padding: 65, maxZoom: 16, duration: 500 });
   }
   const fitRef = useRef(fit);
-  fitRef.current = fit;
+  useEffect(() => {
+    // обработчики карты создаются один раз и берут отсюда свежие функции
+    select.current = onSelect;
+    fitRef.current = fit;
+  });
   useEffect(() => {
     if (!container.current) return;
     let current: maplibregl.Map;

@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
@@ -234,7 +235,7 @@ export default function Dashboard({
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="/" aria-label="AgroShift">
+        <Link className="brand" href="/" aria-label="AgroShift">
           <span className="brand-symbol">
             <Icon name="leaf" size={28} />
           </span>
@@ -242,7 +243,7 @@ export default function Dashboard({
             Agro<span className="brand-light">Shift</span>
             <small>{t("tagline")}</small>
           </span>
-        </a>
+        </Link>
         <div className="sidebar-label">{t("workspace")}</div>
         <nav aria-label={t("workspace")}>
           <button
@@ -266,7 +267,7 @@ export default function Dashboard({
           </button>
           <a className="nav-item" href="/canal">
             <Icon name="drop" />
-            Кабинет АВП
+            {t("canalOffice")}
           </a>
           <a className="nav-item" href="/nasa">
             <Icon name="leaf" />
@@ -420,15 +421,18 @@ export default function Dashboard({
                   </label>
                 </div>
               </div>
-              {(planning.loading || planning.error || planning.historical || planning.data) && (
+              {(planning.loading || planning.error || planning.data) && (
                 <div className="scenario-note planning-status" role="status">
                   <Icon name="info" size={16} />
                   <span>
-                    {planning.historical
-                      ? t("historicalPending")
-                      : planning.loading
-                        ? t("calculating")
-                        : planning.error || t("calculationEstimate")}
+                    {planning.loading
+                      ? t("calculating")
+                      : planning.error ||
+                        t(
+                          planning.data?.provenance.inputs_status.water === "stub"
+                            ? "calculationStub"
+                            : "calculationEstimate",
+                        )}
                     {chosenStrategy && !chosenStrategy.types.includes("user") && (
                       <> {t("previewHint")}</>
                     )}

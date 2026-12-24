@@ -13,21 +13,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
-from app.core.config import get_settings
+from app.api.deps import require
 from app.core.errors import ProblemError
+from app.core.permissions import Obj
 from app.db.session import get_db
 from app.modules.farms import crud, requests, schemas, service
+from app.modules.water.sources import clear_cache as clear_water_farm_cache
 
-
-def demo_farmer(role: Annotated[str, Header(alias="X-Demo-Role")] = "farmer") -> None:
-    if not get_settings().demo_mode:
-        raise ProblemError(503, "Service Unavailable", "Для этого модуля требуется DEMO_MODE=true")
-    if role != "farmer":
-        raise ProblemError(403, "Forbidden", "Профиль и финансы доступны в режиме фермера")
-
-
-router = APIRouter(tags=["farms"], dependencies=[Depends(demo_farmer)])
-catalog_router = APIRouter(tags=["catalog"], dependencies=[Depends(demo_farmer)])
+# В ответе хозяйства есть деньги, поэтому чтение профиля требует права на финансы
+router = APIRouter(tags=["farms"], dependencies=[Depends(require(Obj.FARM_FINANCE, "R"))])
+catalog_router = APIRouter(tags=["catalog"], dependencies=[Depends(require(Obj.ROTATIONS, "R"))])
+CAN_WRITE = [Depends(require(Obj.FARM_PROFILE, "W"))]
 DB = Annotated[Session, Depends(get_db)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
 
@@ -83,6 +79,7 @@ def _write(
                 )
             )
         db.commit()
+        clear_water_farm_cache()  # модуль воды держит хозяйства 30 с: после правки они устарели
         return response
     except IntegrityError as exc:
         db.rollback()
@@ -112,12 +109,12 @@ def list_farms(db: DB, limit: Annotated[int, Query(ge=1, le=100)] = 50, cursor: 
         statement = statement.where(models.Farm.id > cursor)
     ids = list(db.scalars(statement))
     return {
-        "items": [service.get_farm(id_, session=db) for id_ in ids[:limit]],
+        "items": service.get_farms(ids[:limit], session=db),
         "next_cursor": str(ids[limit - 1]) if len(ids) > limit else None,
     }
 
 
-@router.post("/farms", status_code=201, response_model=schemas.Farm)
+@router.post("/farms", status_code=201, response_model=schemas.Farm, dependencies=CAN_WRITE)
 def create_farm(payload: requests.FarmCreate, db: DB, idempotency_key: Key = None):
     return _write(
         db,
@@ -133,12 +130,12 @@ def get_farm(farm_id: UUID, db: DB):
     return service.get_farm(farm_id, session=db)
 
 
-@router.patch("/farms/{farm_id}", response_model=schemas.Farm)
+@router.patch("/farms/{farm_id}", response_model=schemas.Farm, dependencies=CAN_WRITE)
 def patch_farm(farm_id: UUID, payload: requests.FarmPatch, db: DB):
     return _write(db, lambda: crud.update_farm(db, farm_id, payload))
 
 
-@router.delete("/farms/{farm_id}", status_code=204)
+@router.delete("/farms/{farm_id}", status_code=204, dependencies=CAN_WRITE)
 def delete_farm(farm_id: UUID, db: DB):
     _write(db, lambda: crud.remove_farm(db, farm_id))
     return Response(status_code=204)
@@ -167,7 +164,10 @@ def get_field(farm_id: UUID, field_id: UUID, db: DB):
     return next(f for f in service.get_farm(farm_id, session=db).fields if f.id == field_id)
 
 
-@router.post("/farms/{farm_id}/fields", status_code=201, response_model=schemas.Field)
+@router.post(
+    "/farms/{farm_id}/fields", status_code=201, response_model=schemas.Field,
+    dependencies=CAN_WRITE,
+)
 def create_field(farm_id: UUID, payload: requests.FieldCreate, db: DB, idempotency_key: Key = None):
     return _write(
         db,
@@ -178,12 +178,16 @@ def create_field(farm_id: UUID, payload: requests.FieldCreate, db: DB, idempoten
     )
 
 
-@router.patch("/farms/{farm_id}/fields/{field_id}", response_model=schemas.Field)
+@router.patch(
+    "/farms/{farm_id}/fields/{field_id}", response_model=schemas.Field, dependencies=CAN_WRITE
+)
 def patch_field(farm_id: UUID, field_id: UUID, payload: requests.FieldPatch, db: DB):
     return _write(db, lambda: crud.update_field(db, farm_id, field_id, payload))
 
 
-@router.delete("/farms/{farm_id}/fields/{field_id}", status_code=204)
+@router.delete(
+    "/farms/{farm_id}/fields/{field_id}", status_code=204, dependencies=CAN_WRITE
+)
 def delete_field(farm_id: UUID, field_id: UUID, db: DB):
     _write(db, lambda: crud.remove_field(db, farm_id, field_id))
     return Response(status_code=204)

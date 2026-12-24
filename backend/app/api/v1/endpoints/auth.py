@@ -1,4 +1,4 @@
-"""auth — заглушки по разделу 11.2 ТЗ. Реализация -> app/services + agroshift_core."""
+"""auth — вход по SMS ещё не сделан: эндпоинты отвечают 501 (ТЗ, 9.1)."""
 
 from fastapi import APIRouter
 

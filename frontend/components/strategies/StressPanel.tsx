@@ -48,8 +48,8 @@ const SLIDERS: Slider[] = [
 
 // готовые сценарии FR-5.2
 const PRESETS: { key: keyof Dict["preset"]; patch: Partial<Scenario> }[] = [
-  { key: "hot2023", patch: { temp_delta_c: 2, precip_factor: 0.8 } },
-  { key: "lowSnow", patch: { water_supply_factor: 0.75 } },
+  { key: "hot2023", patch: { climate_year: 2023 } },
+  { key: "lowSnow", patch: { water_supply_factor: 0.7, supply_shift_days: 10 } },
   { key: "waterJulAug", patch: { water_supply_factor: 0.8, water_months: [7, 8] } },
   { key: "feed40", patch: { feed_price_factor: 1.4 } },
   { key: "delay60", patch: { payment_delay_days: 60 } },
@@ -196,8 +196,13 @@ export default function StressPanel({ runId, t, lang }: Props) {
 
   const set = (field: keyof Scenario, value: number) => {
     setPreset(null);
-    // ползунок воды относится ко всему сезону, а не к месяцам готового сценария
-    setScenario((s) => ({ ...s, [field]: value, ...(field === "water_supply_factor" ? { water_months: [] } : {}) }));
+    setScenario((s) => ({
+      ...s,
+      [field]: value,
+      climate_year: null, // год погоды — часть готового сценария, ползунки двигают обычные годы
+      // ползунок воды относится ко всему сезону, а не к месяцам готового сценария
+      ...(field === "water_supply_factor" ? { water_months: [] } : {}),
+    }));
   };
 
   const a = result?.answers;
@@ -294,7 +299,9 @@ export default function StressPanel({ runId, t, lang }: Props) {
                 <strong>
                   {[
                     Math.abs(a.feed_extra_purchase_som) >= 1000
-                      ? t.feedExtra(money(a.feed_extra_purchase_som, t, lang))
+                      ? (a.feed_extra_purchase_som > 0 ? t.feedExtra : t.feedLess)(
+                          money(Math.abs(a.feed_extra_purchase_som), t, lang),
+                        )
                       : t.feedSame,
                     ...a.unsold.map((u) => t.unsoldT(String(u.tonnes))),
                   ].join("; ")}

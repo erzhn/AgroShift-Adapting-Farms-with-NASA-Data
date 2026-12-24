@@ -25,7 +25,13 @@ services:
       retries: 20
 
   api:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        INSTALL_DEV: "true"
+    # Только для разработки: код примонтирован с хоста, и пользователь образа не может в него
+    # писать (миграции, data/runs). Сам образ по умолчанию работает не от root.
+    user: root
     restart: unless-stopped
     env_file:
       - path: .env

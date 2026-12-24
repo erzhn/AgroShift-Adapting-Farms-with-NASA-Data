@@ -4,6 +4,8 @@
 
 import { useEffect, useState } from "react";
 
+import { readPreference } from "../../lib/preferences";
+
 export type Lang = "ru" | "en" | "ky";
 
 const ru = {
@@ -368,13 +370,13 @@ export function formatDate(iso: string, lang: Lang, withYear = true): string {
   }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
-/** Язык интерфейса: ?lang=, затем <html lang>, затем русский. */
+/** Язык интерфейса: ?lang=, затем выбранный на сайте, затем <html lang>, затем русский. */
 export function useLang(explicit?: Lang): Lang {
   const [lang, setLang] = useState<Lang>(explicit ?? "ru");
   useEffect(() => {
     if (explicit) { setLang(explicit); return; }
     const fromQuery = new URLSearchParams(window.location.search).get("lang");
-    const candidate = (fromQuery ?? document.documentElement.lang ?? "ru").slice(0, 2);
+    const candidate = (fromQuery ?? readPreference("agroshift.lang") ?? document.documentElement.lang ?? "ru").slice(0, 2);
     setLang(candidate === "en" || candidate === "ky" ? candidate : "ru");
   }, [explicit]);
   return lang;

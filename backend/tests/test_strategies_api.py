@@ -1,6 +1,7 @@
 """API модуля «Стратегии и деньги»: генерация, деньги, стресс-тест, точки поломки."""
 
 import time
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -248,3 +249,144 @@ def test_generate_with_scenario_gives_other_run():
         strategy(dry, "user")["metrics"]["max_yield_loss"]
         > strategy(base, "user")["metrics"]["max_yield_loss"]
     )
+
+
+# --- неизменность прогона, полный отпечаток входов, отказ модели воды
+
+
+def change_inputs(monkeypatch, change):
+    """Подменить хозяйство, как если бы его данные изменили в базе."""
+    original = service.load_inputs
+    monkeypatch.setattr(service, "load_inputs", lambda farm_id: change(original(farm_id)))
+
+
+def with_crop(inputs, **changes):
+    crop_id = inputs.fields[-1].crop_id
+    return replace(inputs, crops={**inputs.crops, crop_id: replace(inputs.crops[crop_id],
+                                                                   **changes)})
+
+
+@pytest.mark.parametrize("changes", [
+    {"sowing_mmdd": (6, 10)}, {"kc": (0.5, 1.3, 0.9)}, {"ky": 2.0},
+    {"stage_days": (10, 20, 30, 40)}, {"repeat_allowed": False},
+])
+def test_any_input_change_gives_new_generation(monkeypatch, changes):
+    before = generate()
+    change_inputs(monkeypatch, lambda inputs: with_crop(inputs, **changes))
+    assert generate()["generation_id"] != before["generation_id"]
+
+
+def test_old_run_is_not_recalculated_on_changed_farm(monkeypatch):
+    run_id = strategy(generate(), "user")["run_id"]
+    change_inputs(monkeypatch, lambda i: replace(
+        i, econ=replace(i.econ, opening_cash_som=i.econ.opening_cash_som + 500_000)))
+    for method, path in (("get", "cashflow"), ("get", "feed"), ("get", "breakpoints"),
+                         ("get", "metrics"), ("post", "stress")):
+        r = getattr(client, method)(f"{API}/runs/{run_id}/{path}")
+        assert r.status_code == 409, path
+        assert r.json()["type"].endswith("/stale-run")
+
+
+def test_water_model_failure_is_an_error_not_silent_stub(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("нет снимка")
+
+    change_inputs(monkeypatch, lambda i: replace(
+        i, _water_fn=broken, status={**i.status, "water": "service"}))
+    r = client.post(f"{API}/farms/demo/strategies:generate")
+    assert r.status_code == 503
+    assert "Модель воды" in r.json()["detail"]
+
+
+# --- сценарий «как год N»
+
+
+def test_climate_year_changes_result_and_unknown_year_is_rejected():
+    base = generate()
+    years = base["provenance"]["years"]
+    dry = generate(scenario={"climate_year": years[0]})
+    assert dry["scenario"]["climate_year"] == years[0]
+    assert dry["generation_id"] != base["generation_id"]
+    # погода одна на все выборки: вода не разбросана между перцентилями
+    water = strategy(dry, "user")["metrics"]["gross_water_m3"]
+    assert water["p10"] == water["p50"] == water["p90"]
+    r = client.post(f"{API}/farms/demo/strategies:generate",
+                    json={"scenario": {"climate_year": max(years) + 1}})
+    assert r.status_code == 422 and "нет в снимке" in r.json()["detail"]
+    run_id = strategy(base, "user")["run_id"]
+    stressed = client.post(f"{API}/runs/{run_id}/stress", json={"climate_year": years[0]})
+    assert stressed.status_code == 200, stressed.text
+    points = client.get(f"{API}/runs/{strategy(dry, 'user')['run_id']}/breakpoints")
+    assert points.status_code == 200, points.text
+
+
+@pytest.mark.parametrize("scenario", [
+    {"water_months": [13]}, {"water_months": [0]}, {"price_factors": {"milk": -1}},
+    {"price_factors": {"milk": 50}},
+])
+def test_scenario_bounds(scenario):
+    r = client.post(f"{API}/farms/demo/strategies:generate", json={"scenario": scenario})
+    assert r.status_code == 422
+
+
+# --- «Мой вариант», прогон через сценарий, корма
+
+
+def other_crop(gen: dict) -> tuple[str, str]:
+    """Поле и культура, которую на нём можно посеять вместо текущей."""
+    field = gen["field_options"][-1]
+    assert field["crops"][0]["crop_id"] == field["current_crop_id"]
+    return field["field_id"], field["crops"][1]["crop_id"]
+
+
+def test_user_plan_with_chosen_crop():
+    field_id, crop_id = other_crop(generate())
+    body = {"farm_id": "demo", "choices": [{"field_id": field_id, "crop_id": crop_id}]}
+    r = client.post(f"{API}/strategies", json=body)
+    assert r.status_code == 201, r.text
+    mine = r.json()
+    assert mine["types"] == ["user"]
+    chosen = next(d for d in mine["decisions"] if d["field_id"] == field_id)
+    assert (chosen["crop_id"], chosen["action"]) == (crop_id, "switch")
+    assert client.post(f"{API}/strategies", json=body).json() == mine
+    assert client.get(f"{API}/strategies/{mine['id']}").json() == mine
+    assert client.get(f"{API}/runs/{mine['run_id']}/cashflow").status_code == 200
+
+
+def test_user_plan_without_changes_equals_current_plan():
+    current = strategy(generate(), "user")
+    mine = client.post(f"{API}/strategies", json={"farm_id": "demo", "choices": []}).json()
+    assert mine["metrics"]["income_som"] == current["metrics"]["income_som"]
+    assert mine["summary_ru"] == "Текущий план без изменений"
+
+
+def test_user_plan_rejects_unknown_field_and_crop():
+    field_id, crop_id = other_crop(generate())
+    for choices in ([{"field_id": "nope", "crop_id": crop_id}],
+                    [{"field_id": field_id, "crop_id": "nope"}],
+                    [{"field_id": field_id, "crop_id": crop_id}] * 2):
+        r = client.post(f"{API}/strategies", json={"farm_id": "demo", "choices": choices})
+        assert r.status_code == 422, choices
+
+
+def test_run_strategy_through_scenario():
+    source = strategy(generate(), "income")
+    body = {"strategy_id": source["id"], "scenario": {"water_supply_factor": 0.7}}
+    r = client.post(f"{API}/runs", json=body)
+    assert r.status_code == 201, r.text
+    dry = r.json()
+    assert dry["id"] != source["id"] and dry["decisions"] == source["decisions"]
+    assert dry["metrics"]["income_som"]["p50"] < source["metrics"]["income_som"]["p50"]
+    metrics = client.get(f"{API}/runs/{dry['run_id']}/metrics").json()
+    assert metrics["metrics"] == dry["metrics"]
+    # исходный прогон не изменился
+    assert client.get(f"{API}/strategies/{source['id']}").json() == source
+
+
+def test_feed_balance_by_month():
+    source = strategy(generate(), "user")
+    feed = client.get(f"{API}/runs/{source['run_id']}/feed").json()
+    assert [m["month"] for m in feed["months"]] == list(range(1, 13))
+    assert feed["self_sufficiency"] == source["metrics"]["feed_self_sufficiency"]
+    assert feed["purchase_som"] == source["metrics"]["feed_purchase_som"]
+    assert all(m["stock_t"]["p10"] <= m["stock_t"]["p90"] for m in feed["months"])

@@ -2,7 +2,7 @@
 // Типы повторяют backend/app/schemas/strategies.py. Деньги — целые сомы, вода — м³,
 // декады — 1–36, месяцы — 1–12.
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api/v1";
+import { request } from "./base";
 
 export type StrategyType = "income" | "resilient" | "water_light" | "user";
 
@@ -23,6 +23,7 @@ export interface Scenario {
   feed_price_factor: number; // 0.5…1.5
   payment_delay_days: number; // 0…120, дополнительная задержка
   yield_factor: number; // 0.7…1.3
+  climate_year: number | null; // погода одного года NASA для всех выборок; null — все годы
 }
 
 export const BASE_SCENARIO: Scenario = {
@@ -36,6 +37,7 @@ export const BASE_SCENARIO: Scenario = {
   feed_price_factor: 1,
   payment_delay_days: 0,
   yield_factor: 1,
+  climate_year: null,
 };
 
 export interface Decision {
@@ -124,7 +126,17 @@ export interface Provenance {
   warnings: string[];
 }
 
+/** Какие культуры можно посеять на поле — для «Моего варианта». */
+export interface FieldOptions {
+  field_id: string;
+  field_name: string;
+  area_ha: number;
+  current_crop_id: string;
+  crops: { crop_id: string; crop_name_ru: string; crop_name_en: string }[];
+}
+
 export interface GenerateResponse {
+  field_options: FieldOptions[];
   generation_id: string;
   farm_id: string;
   farm_name: string;
@@ -236,19 +248,6 @@ export interface BreakpointsResponse {
   provenance: Provenance;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(API_URL + path, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
-  if (!res.ok) {
-    // ошибки API — problem+json (RFC 9457)
-    const problem = await res.json().catch(() => null);
-    throw new Error(problem?.detail ?? problem?.title ?? `HTTP ${res.status}`);
-  }
-  return res.json() as Promise<T>;
-}
-
 /** Построить варианты будущего. Повторный вызов с теми же входами отдаёт те же id. */
 export function generateStrategies(
   farmId: string,
@@ -258,6 +257,19 @@ export function generateStrategies(
   return request(`/farms/${encodeURIComponent(farmId)}/strategies:generate`, {
     method: "POST",
     body: JSON.stringify(body),
+    signal,
+  });
+}
+
+/** «Мой вариант» (FR-4.8): культуры выбирает фермер, остальные поля — как сейчас. */
+export function createUserPlan(
+  farmId: string,
+  choices: { field_id: string; crop_id: string }[],
+  signal?: AbortSignal,
+): Promise<Strategy> {
+  return request("/strategies", {
+    method: "POST",
+    body: JSON.stringify({ farm_id: farmId, choices }),
     signal,
   });
 }

@@ -18,6 +18,13 @@ class AuditLog(Base):
     """
 
     __tablename__ = "audit_log"
+    __table_args__ = (
+        # поиск повтора POST по Idempotency-Key (modules/farms/router.py)
+        sa.Index(
+            "ix_audit_log_idempotency", sa.text("(diff ->> 'scope')"), sa.text("(diff ->> 'key')"),
+            postgresql_where=sa.text("action = 'idempotency'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))

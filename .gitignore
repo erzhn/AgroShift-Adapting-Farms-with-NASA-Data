@@ -33,3 +33,5 @@ node_modules/
 .next/
 *.tsbuildinfo
 frontend/test-results/
+# создаёт next dev / next build / next typegen
+frontend/next-env.d.ts

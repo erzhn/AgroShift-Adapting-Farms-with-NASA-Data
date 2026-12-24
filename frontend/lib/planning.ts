@@ -1,10 +1,9 @@
 import type { Crop, Field, Scenario as Preset } from "./api/farms.ts";
 import type { Scenario, Strategy } from "./api/strategies.ts";
 
-/** Historical presets need actual climate snapshots; never approximate 2023 with a multiplier. */
-export function scenarioForStrategy(preset: Preset | null): Partial<Scenario> | null {
+/** A historical preset runs on that year's NASA weather; it is never approximated by a multiplier. */
+export function scenarioForStrategy(preset: Preset | null): Partial<Scenario> {
   if (!preset) return {};
-  if (preset.climate_params.year !== null) return null;
   const { feed, ...prices } = preset.price_factors;
   return {
     water_supply_factor: preset.water_supply_factor,
@@ -16,6 +15,7 @@ export function scenarioForStrategy(preset: Preset | null): Partial<Scenario> | 
     price_factors: prices,
     feed_price_factor: feed ?? 1,
     payment_delay_days: preset.payment_delay_days,
+    climate_year: preset.climate_params.year,
   };
 }
 

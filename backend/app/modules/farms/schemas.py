@@ -17,6 +17,8 @@ from app.models.enums import (
     HerdPurpose,
     IrrigationMethod,
     MaturityClass,
+    ObligationType,
+    Ownership,
     Rootstock,
     RotationStatus,
     SourceType,
@@ -212,6 +214,28 @@ class Herd(Sourced):
     head_count: int = Attr(strict=True, ge=0)
     purpose: HerdPurpose
     feed_ration_id: str | None = None
+
+
+class Equipment(Contract):
+    id: UUID
+    farm_id: UUID
+    type: str
+    capacity: str | None = None
+    ownership: Ownership
+
+
+class ObligationMonth(Contract):
+    month: str = Attr(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    amount_som: Money
+
+
+class Obligation(Contract):
+    id: UUID
+    farm_id: UUID
+    type: ObligationType
+    amounts_by_month: list[ObligationMonth] = Attr(default_factory=list)
+    counterparty: str | None = None
+    penalty_som: Money | None = None
 
 
 class CashAccount(Sourced):
